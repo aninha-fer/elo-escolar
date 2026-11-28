@@ -10,6 +10,7 @@ import { FormularioAnoLetivo } from './FormularioAnoLetivo';
 import { CardConfiguracao } from './CardConfiguracao';
 import { FormularioModalidade } from './FormularioModalidade';
 import { modalidadesService } from '../../services/modalidadesService';
+import { HorariosConfiguracao } from './HorariosConfiguracao';
 
 export function Configuracoes() {
     const [editando, setEditando] = useState(null);
@@ -23,6 +24,7 @@ export function Configuracoes() {
             <h1 id="alunos-titulo" className="text-xl font-bold text-text-main">Configurações</h1>
         </header>
         <div className="grid grid-cols-1 items-start gap-lg lg:grid-cols-2">
+                <HorariosConfiguracao />
                 <CardConfiguracao titulo="Calendários cadastrados" descricao="Histórico dos períodos letivos da instituição." conteudoComPadding={false}
                     acao={<Button data-testid="calendario-cadastrar" type="button" aria-haspopup="dialog" onClick={() => setCadastro('calendario')}>Cadastrar calendário</Button>}>
                     <ul className="divide-y divide-slate-200">{listagem.itens.map((calendario) => {

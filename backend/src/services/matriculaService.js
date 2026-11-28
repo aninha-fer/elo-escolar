@@ -1,6 +1,7 @@
 const { sincronizarTurmasExpiradas } = require('./encerramentoTurmaService');
 const { bloquearCalendarios, inicioMatriculaRegular, diaLetivo, fimLetivo } = require('./calendarioLetivo');
 const prisma = require('../prismaClient');
+const { horariosNaData } = require('./horarioVigencia');
 
 const { fimMatricula, agoraInstituicao, filtroMatriculasAtivas } = require('./encerramentoAtividade');
 
@@ -39,7 +40,7 @@ async function matricularTurmaRegularNaTransacao(tx, { aluno_id, turma_id }, { d
     const ativas = filtroMatriculasAtivas();
     const detalhes = [];
     if (turma.turno !== aluno.turno) detalhes.push({ codigo: 'TURNO_INCOMPATIVEL', mensagem: 'O turno da turma regular deve coincidir com o turno do aluno.' });
-    if (aluno.dias_frequencia.some((dia) => !turma.horarios.some((horario) => horario.dia_semana === dia))) {
+    if (aluno.dias_frequencia.some((dia) => !horariosNaData(turma.horarios, inicioRegular).some((horario) => horario.dia_semana === dia))) {
         detalhes.push({ codigo: 'FREQUENCIA_INSUFICIENTE', mensagem: 'A turma regular não oferece todos os dias de frequência do aluno.' });
     }
     const existente = await tx.matricula_turma.findFirst({

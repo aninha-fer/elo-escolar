@@ -1,4 +1,5 @@
 const DIA_MS = 86400000;
+const { horariosNaData } = require('./horarioVigencia');
 
 function agoraInstituicao(instante = new Date()) {
   const partes = new Intl.DateTimeFormat('en-US', {
@@ -44,7 +45,7 @@ function fimMatricula(matricula, agora = agoraInstituicao(), limite) {
   const hoje = new Date(agora);
   hoje.setUTCHours(0, 0, 0, 0);
   const ocorrencias = (!matricula.data_inicio || matricula.data_inicio <= hoje)
-    ? matricula.turma.horarios.filter((h) => h.dia_semana === (hoje.getUTCDay() || 7))
+    ? horariosNaData(matricula.turma.horarios, hoje).filter((h) => h.dia_semana === (hoje.getUTCDay() || 7))
       .map((h) => ({ data: hoje, hora: h.hora_inicio })) : [];
   const fim = dataEncerramento(ocorrencias, agora);
   return new Date(Math.min(fim.getTime(), matricula.data_fim?.getTime() ?? Infinity, limite?.getTime() ?? Infinity));

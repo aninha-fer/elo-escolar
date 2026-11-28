@@ -6,6 +6,12 @@ const { selectVinculosProfissionais, formatarProfissionaisTurma, validarProfissi
 const { filtroMatriculasParaEncerrar, bloquearTurmaParaEncerramento, encerrarMatriculasTurma, sincronizarTurmasExpiradas } = require('./encerramentoTurmaService');
 const { matricularTurmaRegularNaTransacao } = require('./matriculaService');
 const { filtroMatriculasAtivas, matriculaVigente } = require('./encerramentoAtividade');
+const { gerarHorariosRegulares, resolverFaixaOficina } = require('./horarioService');
+const { turmaNaData } = require('./horarioVigencia');
+
+function formatarTurma(turma, incluirHistorico = false) {
+    return formatarProfissionaisTurma(turmaNaData(turma, hojeInstituicao()), incluirHistorico);
+}
 
 function validarConfirmacao(matriculas, confirmacao, obrigatoria = false) {
     const hoje = hojeInstituicao();
@@ -20,15 +26,16 @@ function validarConfirmacao(matriculas, confirmacao, obrigatoria = false) {
     }
 }
 
-function gerarHorariosTurma({ tipo, turno, hora_inicio, hora_fim, dias_semana }) {
+async function gerarHorariosTurma(tx, dados) {
+    if (dados.tipo === 'REGULAR') return gerarHorariosRegulares(tx, dados.turno, dados.horarios_versao);
+    const { hora_inicio, hora_fim, dias_semana } = await resolverFaixaOficina(tx, dados);
     const converterHora = (hora) => new Date(`1970-01-01T${hora}:00.000Z`);
-    const dias = tipo === 'REGULAR' ? [1, 2, 3, 4, 5] : [...new Set(dias_semana)].sort((a, b) => a - b);
+    const dias = [...new Set(dias_semana)].sort((a, b) => a - b);
     return dias.map((dia_semana) => {
-        const manha = turno === 'MANHA' && dia_semana !== 3;
         return {
             dia_semana,
-            hora_inicio: converterHora(tipo === 'REGULAR' ? (manha ? '07:30' : '12:30') : hora_inicio),
-            hora_fim: converterHora(tipo === 'REGULAR' ? (manha ? '11:30' : '16:30') : hora_fim),
+            hora_inicio: converterHora(hora_inicio),
+            hora_fim: converterHora(hora_fim),
         };
     });
 }
@@ -61,7 +68,7 @@ async function listarTurmasService(tipo, paginacao, filtros = {}) {
         }
     });
     return formatarPagina(turmas.map((turma) => ({
-        ...comExpiracao(formatarProfissionaisTurma(turma)),
+        ...comExpiracao(formatarTurma(turma)),
         vagas_ocupadas: turma._count.matriculas,
         vagas_disponiveis: turma.capacidade_maxima == null ? null : Math.max(turma.capacidade_maxima - turma._count.matriculas, 0),
         _count: undefined,
@@ -96,7 +103,7 @@ async function listarTurmasRegularesPorTurnoService(turno) {
     });
 
     return turmas.map((turma) => ({
-        ...formatarProfissionaisTurma(turma),
+        ...formatarTurma(turma),
         vagas_ocupadas: turma._count.matriculas,
         vagas_disponiveis: turma.capacidade_maxima == null ? null : Math.max(turma.capacidade_maxima - turma._count.matriculas, 0),
         _count: undefined,
@@ -113,7 +120,7 @@ async function criarTurmaService(dadosTurma) {
 
 async function criarTurmaNaTransacao(tx, dados) {
     const { tipo, nome, turno, ambiente_id, capacidade_maxima, ano_letivo_id, descricao, profissionais_ids } = dados;
-    const horarios = gerarHorariosTurma(dados);
+    const horarios = await gerarHorariosTurma(tx, dados);
     if (ano_letivo_id !== undefined) {
         const calendario = await tx.ano_letivo.findUnique({ where: { id: ano_letivo_id } });
         if (!calendario) throw Object.assign(new Error('Calendário letivo não encontrado.'), { statusCode: 400 });
@@ -142,7 +149,7 @@ async function criarTurmaNaTransacao(tx, dados) {
     await tx.turma_horario.createMany({
         data: horarios.map((horario) => ({ ...horario, turma_id: turma.id }))
     });
-    return comExpiracao(formatarProfissionaisTurma(await tx.turma.findUnique({ where: { id: turma.id }, include: { ano_letivo: true, horarios: true, profissionais: selectVinculosProfissionais } })));
+    return comExpiracao(formatarTurma(await tx.turma.findUnique({ where: { id: turma.id }, include: { ano_letivo: true, horarios: true, profissionais: selectVinculosProfissionais } })));
 }
 
 async function obterOrigemNovaTurma(cliente, id) {
@@ -176,7 +183,7 @@ async function prepararNovaTurmaService(id, turno) {
         select: { aluno_id: true, data_inicio: true, data_fim: true },
     });
     const idsAnteriores = new Set(anteriores.filter((m) => !m.data_fim || m.data_fim >= m.data_inicio).map((m) => m.aluno_id));
-    return { origem: comExpiracao(formatarProfissionaisTurma(origem)), alunos: alunos.map((a) => ({ id: a.id, nome: a.pessoa.nome, participa_procan: a.participa_procan, ano_anterior: idsAnteriores.has(a.id) })) };
+    return { origem: comExpiracao(formatarTurma(origem)), alunos: alunos.map((a) => ({ id: a.id, nome: a.pessoa.nome, participa_procan: a.participa_procan, ano_anterior: idsAnteriores.has(a.id) })) };
 }
 
 async function criarTurmaAPartirService(id, entrada) {
@@ -225,7 +232,7 @@ async function obterTurmaService(turma_id, incluirAlunos = true) {
       status: true,
       _count: { select: { matriculas: true } },
       horarios: {
-        select: { id: true, dia_semana: true, hora_inicio: true, hora_fim: true },
+        select: { id: true, dia_semana: true, hora_inicio: true, hora_fim: true, data_inicio: true, data_fim: true },
         orderBy: [{ dia_semana: 'asc' }, { hora_inicio: 'asc' }, { id: 'asc' }]
       },
       ...(incluirAlunos ? { matriculas: {
@@ -250,7 +257,7 @@ async function obterTurmaService(turma_id, incluirAlunos = true) {
   const vigentes = cancelamentos.filter((m) => matriculaVigente(m, hoje));
   const quantidadeAtivas = incluirAlunos ? vigentes.filter((m) => m.status === 'ATIVO').length
     : await prisma.matricula_turma.count({ where: { turma_id, ...filtroMatriculasAtivas(hoje) } });
-  return { ...comExpiracao(formatarProfissionaisTurma(dados, true)), possui_matriculas: (_count?.matriculas ?? matriculas.length) > 0, alunos: matriculas.map((matricula) => matricula.aluno),
+  return { ...comExpiracao(formatarTurma(dados, true)), possui_matriculas: (_count?.matriculas ?? matriculas.length) > 0, alunos: matriculas.map((matricula) => matricula.aluno),
     matriculas_ativas: quantidadeAtivas,
     ...(incluirAlunos ? { confirmacao_cancelamentos: { matriculas: vigentes.map((m) => m.id).sort((a, b) => a - b),
       matriculas_ativas: quantidadeAtivas } } : {}) };
@@ -302,7 +309,7 @@ async function obterDiarioTurmaService(id, mes) {
 }
 
 async function editarTurmaService(id, entrada) {
-    const dados = editarTurmaDTO.parse(entrada);
+    let dados = editarTurmaDTO.parse(entrada);
     await sincronizarTurmasExpiradas({ turmaIds: [id] });
     return prisma.$transaction(async (tx) => {
         await bloquearCalendarios(tx);
@@ -316,11 +323,14 @@ async function editarTurmaService(id, entrada) {
         const hoje = hojeInstituicao();
         const ocupacao = matriculas.filter((grupo) => grupo.status === 'ATIVO' && matriculaVigente(grupo, hoje)).reduce((total, grupo) => total + grupo._count._all, 0);
         const regular = turma.tipo === 'REGULAR';
-        if (regular && ['hora_inicio', 'hora_fim', 'dias_semana'].some((campo) => dados[campo] !== undefined)) {
+        if (regular && ['hora_inicio', 'hora_fim', 'dias_semana', 'horario_oficina_id'].some((campo) => dados[campo] !== undefined)) {
             throw Object.assign(new Error('O cronograma de turmas regulares é definido pelo turno.'), { statusCode: 400 });
         }
         if (!regular && dados.ano_letivo_id !== undefined) {
             throw Object.assign(new Error('O ano letivo só pode ser editado em turmas regulares.'), { statusCode: 400 });
+        }
+        if (!regular && dados.horario_oficina_id !== undefined) {
+            dados = await resolverFaixaOficina(tx, { ...dados, turno: dados.turno ?? turma.turno });
         }
         const hora = (valor) => valor.toISOString().slice(11, 16);
         const diasAtuais = [...new Set(turma.horarios.map((h) => h.dia_semana))].sort((a, b) => a - b);
@@ -367,7 +377,7 @@ async function editarTurmaService(id, entrada) {
                 hora_fim: dados.hora_fim ?? (turma.horarios[0] ? hora(turma.horarios[0].hora_fim) : undefined),
                 dias_semana: novosDias,
             });
-            horarios = gerarHorariosTurma(completos);
+            horarios = await gerarHorariosTurma(tx, completos);
         }
         const campos = ['nome', 'turno', 'ano_letivo_id', 'ambiente_id', 'capacidade_maxima', 'descricao', 'status'];
         const data = Object.fromEntries(campos.filter((campo) => dados[campo] !== undefined).map((campo) => [campo, dados[campo]]));
@@ -378,7 +388,7 @@ async function editarTurmaService(id, entrada) {
             await tx.turma_horario.deleteMany({ where: { turma_id: id } });
             await tx.turma_horario.createMany({ data: horarios.map((h) => ({ ...h, turma_id: id })) });
         }
-        return comExpiracao(formatarProfissionaisTurma(await tx.turma.findUnique({ where: { id }, include: { ano_letivo: true, horarios: true, ambiente: { select: { id: true, nome: true } },
+        return comExpiracao(formatarTurma(await tx.turma.findUnique({ where: { id }, include: { ano_letivo: true, horarios: true, ambiente: { select: { id: true, nome: true } },
             profissionais: selectVinculosProfissionais } })));
     }, { isolationLevel: 'ReadCommitted' });
 }

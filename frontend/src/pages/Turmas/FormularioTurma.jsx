@@ -17,13 +17,9 @@ import { SeletorProfissional } from './SeletorProfissional';
 import { agruparHorarios } from '../../utils/formatters';
 import { SaveIcon } from '../../components/icons/SaveIcon';
 import { RevisaoAlunosTurma } from './RevisaoAlunosTurma';
+import { horariosService } from '../../services/horariosService';
+import { CronogramaRegular } from '../../components/CronogramaRegular';
 
-const faixasOficina = [
-    { value: '08:15', label: 'Manhã: 08:15 – 09:15', turno: 'MANHA', fim: '09:15' },
-    { value: '09:45', label: 'Manhã: 09:45 – 11:00', turno: 'MANHA', fim: '11:00' },
-    { value: '13:30', label: 'Tarde: 13:30 – 14:45', turno: 'TARDE', fim: '14:45' },
-    { value: '15:15', label: 'Tarde: 15:15 – 16:30', turno: 'TARDE', fim: '16:30' },
-];
 const diasSemana = [1, 2, 3, 4, 5].map((value, indice) => ({ value, label: ['Seg', 'Ter', 'Qua', 'Qui', 'Sex'][indice] }));
 
 export function FormularioTurma({ tipoInicial = 'REGULAR', turma, turmaOrigem, onClose, onCriado, onSalvo }) {
@@ -42,7 +38,7 @@ export function FormularioTurma({ tipoInicial = 'REGULAR', turma, turmaOrigem, o
     const [enviando, setEnviando] = useState(false);
     const [formulario, setFormulario] = useState(() => ({
         tipo: base?.tipo ?? tipoInicial, nome: base?.nome ?? '', turno: base?.turno ?? 'MANHA',
-        horario: gruposIniciais[0]?.inicio ?? '', dias_semana: diasIniciais, ambiente_id: String(salaInicial ?? ''),
+        horario: gruposIniciais.length ? 'atual' : '', dias_semana: diasIniciais, ambiente_id: String(salaInicial ?? ''),
         capacidade_maxima: base?.capacidade_maxima ?? '', descricao: base?.descricao ?? '', profissionais_ids: idsIniciais,
         ano_letivo_id: criandoAPartir ? '' : String(turma?.ano_letivo_id ?? ''),
     }));
@@ -50,6 +46,7 @@ export function FormularioTurma({ tipoInicial = 'REGULAR', turma, turmaOrigem, o
     const [profissionais, setProfissionais] = useState({ status: 'carregando', dados: [] });
     const [calendarios, setCalendarios] = useState({ status: 'carregando', dados: [] });
     const [salas, setSalas] = useState({ status: 'carregando', dados: [] });
+    const [horarios, setHorarios] = useState({ status: 'carregando', dados: { regulares: [], oficinas: [] } });
     const [tentativa, setTentativa] = useState(0);
     const [infoEdicao, setInfoEdicao] = useState(null);
     const [aba, setAba] = useState('dados');
@@ -112,12 +109,13 @@ export function FormularioTurma({ tipoInicial = 'REGULAR', turma, turmaOrigem, o
                 profissionaisService.listarTodos(controller.signal),
                 ambientesService.listarTodos(controller.signal),
                 anosLetivosService.listarTodos(controller.signal),
+                horariosService.listar(controller.signal),
             ]);
             if (controller.signal.aborted) return;
             resultados.forEach((resultado, indice) => {
-                const definir = [setProfissionais, setSalas, setCalendarios][indice];
+                const definir = [setProfissionais, setSalas, setCalendarios, setHorarios][indice];
                 definir(resultado.status === 'fulfilled' ? { status: 'sucesso', dados: resultado.value }
-                    : { status: 'erro', dados: [], erro: ['Não foi possível carregar os profissionais.', 'Não foi possível carregar as salas.', 'Não foi possível carregar os calendários.'][indice] });
+                    : { status: 'erro', dados: indice === 3 ? { regulares: [], oficinas: [] } : [], erro: ['Não foi possível carregar os profissionais.', 'Não foi possível carregar as salas.', 'Não foi possível carregar os calendários.', 'Não foi possível carregar os horários.'][indice] });
             });
         }
         carregarOpcoes();
@@ -128,6 +126,14 @@ export function FormularioTurma({ tipoInicial = 'REGULAR', turma, turmaOrigem, o
         .map((c) => ({ value: c.id, label: `${c.ano} · ${periodoLetivo(c)}` }));
     const calendarioSelecionado = calendarios.dados.find((c) => c.id === Number(formulario.ano_letivo_id));
     const regular = formulario.tipo === 'REGULAR';
+    const faixasOficina = horarios.dados.oficinas.map((h) => ({ value: String(h.id), inicio: h.hora_inicio,
+        fim: h.hora_fim, turno: h.turno, label: `${h.turno === 'MANHA' ? 'Manhã' : 'Tarde'}: ${h.hora_inicio} – ${h.hora_fim}` }));
+    const faixaAtual = faixasOficina.find((h) => h.inicio === gruposIniciais[0]?.inicio && h.fim === gruposIniciais[0]?.fim && h.turno === base?.turno);
+    const horarioSelecionado = formulario.horario === 'atual' ? faixaAtual?.value ?? 'atual' : formulario.horario;
+    const configuracaoRegular = horarios.dados.regulares.find((c) => c.turno === formulario.turno);
+    const dataReferencia = [hojeInstituicao(), calendarioSelecionado?.data_inicio?.slice(0, 10) ?? ''].sort().at(-1);
+    const cronogramaRegular = configuracaoRegular?.proximo && configuracaoRegular.proximo.data_inicio <= dataReferencia
+        ? configuracaoRegular.proximo : configuracaoRegular?.vigente;
     const carregandoAlunos = !candidatos || candidatos.turno !== formulario.turno || candidatos.tentativa !== tentativa;
     const excedeuVagas = formulario.capacidade_maxima !== '' && selecionados.length > Number(formulario.capacidade_maxima);
     const cargosPermitidos = ['professor', 'auxiliar'];
@@ -143,7 +149,7 @@ export function FormularioTurma({ tipoInicial = 'REGULAR', turma, turmaOrigem, o
         }
     }
     const elegiveis = opcoesProfissionais.filter((profissional) => !profissional.indisponivel || formulario.profissionais_ids.includes(profissional.id));
-    const faixa = faixasOficina.find((opcao) => opcao.value === formulario.horario);
+    const faixa = faixasOficina.find((opcao) => opcao.value === horarioSelecionado);
     const profissionalValido = formulario.profissionais_ids.length > 0 && formulario.profissionais_ids.every((id) =>
         (editando && idsIniciais.includes(id)) || elegiveis.some((profissional) => profissional.id === id && !profissional.indisponivel));
     const agendaBloqueada = editando && (infoEdicao?.status !== 'sucesso' || infoEdicao.bloqueada);
@@ -152,24 +158,25 @@ export function FormularioTurma({ tipoInicial = 'REGULAR', turma, turmaOrigem, o
         capacidade_maxima: formulario.capacidade_maxima === '' ? null : Number(formulario.capacidade_maxima),
         descricao: formulario.descricao.trim() || null, profissionais_ids: formulario.profissionais_ids,
         ...(!agendaBloqueada ? (regular ? { turno: formulario.turno, ano_letivo_id: Number(formulario.ano_letivo_id) }
-            : { turno: faixa?.turno ?? turma?.turno, hora_inicio: formulario.horario,
+            : { turno: faixa?.turno ?? turma?.turno, hora_inicio: faixa?.inicio ?? gruposIniciais[0]?.inicio,
                 hora_fim: faixa?.fim ?? gruposIniciais[0]?.fim, dias_semana: [...formulario.dias_semana].sort((a, b) => a - b) }) : {}),
     };
     const originais = editando ? { ...turma, ambiente_id: salaInicial, profissionais_ids: idsIniciais,
         hora_inicio: gruposIniciais[0]?.inicio, hora_fim: gruposIniciais[0]?.fim, dias_semana: diasIniciais } : {};
     const alterados = Object.fromEntries(Object.entries(valores).filter(([campo, valor]) => JSON.stringify(valor) !== JSON.stringify(originais[campo])));
     const mudouAgenda = ['turno', 'ano_letivo_id', 'hora_inicio', 'hora_fim', 'dias_semana'].some((campo) => campo in alterados);
-    const incompleto = (regular && calendarios.status !== 'sucesso') || !formulario.nome.trim() || !profissionalValido || profissionais.status !== 'sucesso'
+    const incompleto = horarios.status !== 'sucesso' || (regular && calendarios.status !== 'sucesso') || !formulario.nome.trim() || !profissionalValido || profissionais.status !== 'sucesso'
         || (criandoAPartir && !origemCarregada)
         || !formulario.ambiente_id || salas.status !== 'sucesso' || (editando && (infoEdicao?.status !== 'sucesso' || !Object.keys(alterados).length))
         || (!editando && (regular ? !formulario.ano_letivo_id : !faixa || formulario.dias_semana.length === 0));
-    const opcoesHorario = editando && gruposIniciais.length && !faixasOficina.some((opcao) => opcao.value === gruposIniciais[0].inicio && opcao.fim === gruposIniciais[0].fim)
-        ? [...faixasOficina, { value: gruposIniciais[0].inicio, label: `${gruposIniciais[0].inicio} – ${gruposIniciais[0].fim} (atual)` }] : faixasOficina;
+    const opcoesHorario = editando && gruposIniciais.length && !faixaAtual
+        ? [...faixasOficina, { value: 'atual', label: `${gruposIniciais[0].inicio} – ${gruposIniciais[0].fim} (atual)` }] : faixasOficina;
 
     function tentarNovamente() {
         setProfissionais((atual) => ({ ...atual, status: 'carregando' }));
         setSalas((atual) => ({ ...atual, status: 'carregando' }));
         setCalendarios((atual) => ({ ...atual, status: 'carregando' }));
+        setHorarios((atual) => ({ ...atual, status: 'carregando' }));
         setInfoEdicao((atual) => atual?.status === 'erro' ? { status: 'carregando', erro: true } : null);
         setTentativa((atual) => atual + 1);
     }
@@ -201,6 +208,7 @@ export function FormularioTurma({ tipoInicial = 'REGULAR', turma, turmaOrigem, o
     async function enviar(event) {
         event.preventDefault();
         if (envioEmAndamento.current) return;
+        if (horarios.status !== 'sucesso') { notificar('Aguarde o carregamento dos horários ou tente novamente.'); return; }
         const form = event.currentTarget;
         const novosErros = {};
         if (!formulario.nome.trim()) novosErros.nome = 'Informe o nome da turma ou oficina.';
@@ -235,13 +243,15 @@ export function FormularioTurma({ tipoInicial = 'REGULAR', turma, turmaOrigem, o
         if (criandoAPartir && (carregandoAlunos || candidatos.status !== 'sucesso' || excedeuVagas)) return;
 
         if (editando && !Object.keys(alterados).length) return;
-        const dados = editando ? { ...alterados, ambiente_id: Number(formulario.ambiente_id) } : {
+        const dados = editando ? { ...alterados, ambiente_id: Number(formulario.ambiente_id),
+            ...(regular && mudouAgenda ? { horarios_versao: configuracaoRegular?.versao } : {}),
+            ...(!regular && mudouAgenda && faixa ? { horario_oficina_id: Number(faixa.value), turno: faixa.turno } : {}) } : {
             tipo: formulario.tipo, nome: formulario.nome.trim(), turno: regular ? formulario.turno : faixa.turno,
             profissionais_ids: formulario.profissionais_ids, descricao: formulario.descricao.trim() || null,
             ...(formulario.ambiente_id ? { ambiente_id: Number(formulario.ambiente_id) } : {}),
             ...(formulario.capacidade_maxima !== '' ? { capacidade_maxima: Number(formulario.capacidade_maxima) } : {}),
-            ...(regular ? { ano_letivo_id: Number(formulario.ano_letivo_id) }
-                : { hora_inicio: faixa.value, hora_fim: faixa.fim, dias_semana: [...formulario.dias_semana].sort((a, b) => a - b) }),
+            ...(regular ? { ano_letivo_id: Number(formulario.ano_letivo_id), horarios_versao: configuracaoRegular?.versao }
+                : { horario_oficina_id: Number(faixa.value), dias_semana: [...formulario.dias_semana].sort((a, b) => a - b) }),
         };
         envioEmAndamento.current = true;
         setEnviando(true);
@@ -260,7 +270,7 @@ export function FormularioTurma({ tipoInicial = 'REGULAR', turma, turmaOrigem, o
             const errosCampos = {};
             for (const item of error.response?.data?.erros ?? []) {
                 const campo = item.path?.[0] === 'turma' ? item.path[1] : item.path?.[0];
-                if (campo) errosCampos[['hora_inicio', 'hora_fim'].includes(campo) ? 'horario' : campo] = item.message;
+                if (campo) errosCampos[['hora_inicio', 'hora_fim', 'horario_oficina_id'].includes(campo) ? 'horario' : campo] = item.message;
             }
             setErros(errosCampos);
             if (criandoAPartir && Object.keys(errosCampos).some((campo) => campo !== 'alunos_ids')) setAba('dados');
@@ -303,6 +313,7 @@ export function FormularioTurma({ tipoInicial = 'REGULAR', turma, turmaOrigem, o
             <form id="form-cadastro-turma" onSubmit={enviar} noValidate>
                 <fieldset disabled={enviando || (criandoAPartir && !origemCarregada)} className="min-w-0">
                     <div id="turma-nova-dados" data-testid={criandoAPartir ? 'turma-nova-dados' : undefined} role={criandoAPartir ? 'tabpanel' : undefined} aria-labelledby={criandoAPartir ? 'turma-nova-aba-dados' : undefined} hidden={criandoAPartir && aba !== 'dados'}>
+                    {horarios.erro && <p role="alert" className="mb-md text-sm text-danger">{horarios.erro} <button type="button" onClick={tentarNovamente} className="underline">Tentar novamente</button></p>}
                     {criandoAPartir && <p className="mb-md rounded-sm border border-amber-200 bg-amber-50 p-sm text-sm text-amber-800">Os dados da turma anterior foram copiados. Revise as informações e os alunos antes de criar a nova turma.</p>}
                     {!criandoAPartir && <SelecaoOpcao testId="turma-formulario-tipo" label="Tipo de turma" labelClassName="font-mono" name="tipo" required value={formulario.tipo} disabled={editando}
                         className="[&>div]:flex-col sm:[&>div]:flex-row" optionClassName="min-w-0"
@@ -333,15 +344,18 @@ export function FormularioTurma({ tipoInicial = 'REGULAR', turma, turmaOrigem, o
                             </div>
                         </div>
                         <div className="mb-lg rounded-sm border border-blue-100 bg-blue-50 p-md">
-                            <h3 className="mb-sm font-mono text-xs font-semibold uppercase tracking-wider text-blue-600">Cronograma fixo (gerado automaticamente)</h3>
-                            {editando && agendaBloqueada && gruposIniciais.length ? <dl className="space-y-xs text-sm">{gruposIniciais.map((grupo) => <div key={`${grupo.inicio}-${grupo.fim}`} className="flex justify-between gap-sm"><dt>{grupo.dias.map((dia) => diasSemana.find((opcao) => opcao.value === dia)?.label ?? dia).join(', ')}</dt><dd className="font-mono text-blue-600">{grupo.inicio} – {grupo.fim}</dd></div>)}</dl> : formulario.turno === 'MANHA' ? <dl className="grid grid-cols-[1fr_auto] gap-x-sm gap-y-xs text-sm">
-                                <dt>Seg, Ter, Qui, Sex</dt><dd className="font-mono text-blue-600">07:30 – 11:30</dd>
-                                <dt>Quarta</dt><dd className="font-mono text-blue-600">12:30 – 16:30</dd>
-                            </dl> : <dl className="grid grid-cols-[1fr_auto] gap-sm text-sm"><dt>Segunda a sexta</dt><dd className="font-mono text-blue-600">12:30 – 16:30</dd></dl>}
+                            <h3 className="mb-sm font-mono text-xs font-semibold uppercase tracking-wider text-blue-600">Cronograma da turma</h3>
+                            {editando && formulario.turno === turma.turno && gruposIniciais.length
+                                ? <dl className="space-y-xs text-sm">{gruposIniciais.map((grupo) => <div key={`${grupo.inicio}-${grupo.fim}`} className="flex justify-between gap-sm"><dt>{grupo.dias.map((dia) => diasSemana.find((opcao) => opcao.value === dia)?.label ?? dia).join(', ')}</dt><dd className="font-mono text-blue-600">{grupo.inicio} – {grupo.fim}</dd></div>)}</dl>
+                                : horarios.status === 'carregando' ? <Spinner label="Carregando cronograma..." /> : <CronogramaRegular horarios={cronogramaRegular?.dias} />}
+                            {configuracaoRegular?.proximo && <div className="mt-md border-t border-blue-100 pt-md">
+                                <p className="mb-sm text-xs">Horários a partir de {configuracaoRegular.proximo.data_inicio.split('-').reverse().join('/')}:</p>
+                                <CronogramaRegular horarios={configuracaoRegular.proximo.dias} />
+                            </div>}
                         </div>
                     </> : <>
-                        <Select data-testid="turma-formulario-horario" id="turma-horario" label="Horário" labelClassName="font-mono" name="horario" required placeholder="Selecione um horário" disabled={agendaBloqueada}
-                            options={opcoesHorario} value={formulario.horario} onChange={(event) => atualizarCampo('horario', event.target.value)} error={erros.horario} />
+                        <Select data-testid="turma-formulario-horario" id="turma-horario" label="Horário" labelClassName="font-mono" name="horario" required placeholder="Selecione um horário" disabled={agendaBloqueada || horarios.status !== 'sucesso'}
+                            loading={horarios.status === 'carregando'} options={opcoesHorario} value={horarioSelecionado} onChange={(event) => atualizarCampo('horario', event.target.value)} error={erros.horario} />
                         <SelecaoDiasSemana testId="turma-formulario-dias-semana" label="Dia(s) da semana" labelClassName="font-mono" name="dias_semana" required
                             value={formulario.dias_semana} options={diasSemana} allowSelectAll={false} containerClassName="grid! grid-cols-5 gap-xs!" disabled={agendaBloqueada}
                             onChange={(valor) => atualizarCampo('dias_semana', valor)} />

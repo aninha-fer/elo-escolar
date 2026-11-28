@@ -1,4 +1,5 @@
 const prisma = require('../prismaClient');
+const { horariosNaData } = require('./horarioVigencia');
 const { selecionarAlunosFiltrados } = require('./paginacaoService');
 const { agoraInstituicao, inicioOcorrencia } = require('./encerramentoAtividade');
 const { selectVinculosProfissionais, profissionaisDaTurma } = require('./turmaProfissionalService');
@@ -32,7 +33,7 @@ function formatarCalendarioAluno(aluno, referencia) {
         if (turma.tipo === 'REGULAR' && turma.ano_letivo?.ano !== resultado.ano) continue;
         const item = { id: turma.id, nome: turma.nome, turno: turma.turno, provisorio: matricula.status === 'PROVISORIO',
             profissional: profissionaisDaTurma(turma.profissionais).map((p) => p.pessoa.nome).join(', ') || 'Não informado', sala: turma.ambiente?.nome ?? 'Não informada',
-            horarios: turma.horarios.filter((h) => frequencia.has(h.dia_semana)).map((h) => ({ dia_semana: h.dia_semana,
+            horarios: horariosNaData(turma.horarios, hoje).filter((h) => frequencia.has(h.dia_semana)).map((h) => ({ dia_semana: h.dia_semana,
                 inicio: hora(h.hora_inicio), fim: hora(h.hora_fim) })).sort((a, b) => a.dia_semana - b.dia_semana || a.inicio.localeCompare(b.inicio)) };
         if (!item.horarios.length) continue;
         (turma.tipo === 'REGULAR' ? resultado.turmas_regulares : resultado.oficinas).push(item);
@@ -71,7 +72,7 @@ async function obterCalendariosExportacaoService(ids, referencia = new Date().to
                 status: true, data_fim: true, turma: { select: { id: true, nome: true, tipo: true, turno: true, status: true, deleted_at: true,
                     ano_letivo: { select: { ano: true } }, ambiente: { select: { nome: true } },
                     profissionais: selectVinculosProfissionais,
-                    horarios: { select: { dia_semana: true, hora_inicio: true, hora_fim: true } },
+                    horarios: { select: { dia_semana: true, hora_inicio: true, hora_fim: true, data_inicio: true, data_fim: true } },
                 } },
             } },
             atendimentos_clinicos: { where: { status: { in: ['ATIVO', 'PROVISORIO'] }, data_cancelamento: null,

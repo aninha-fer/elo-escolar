@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const prisma = require('../prismaClient');
+const { clienteHorariosTeste } = require('../testHelpers/horarios');
 test.beforeEach((t) => {
     const original = prisma.turma.findMany;
     prisma.turma.findMany = t.mock.fn(async () => []);
@@ -29,6 +30,7 @@ function simular(t, opcoes = {}) {
         assert.equal(options.isolationLevel, 'ReadCommitted');
         const pendente = structuredClone(estado);
         const resultado = await callback({
+            ...clienteHorariosTeste(),
             $queryRaw: async (sql, id) => { if (sql.join('?').includes('pg_advisory')) return [];  if (sql.join('?').includes('FROM "funcionario"')) assert.ok(Number.isInteger(id)); else assert.equal(id, 10); assert.ok(sql.join('?').includes('FOR UPDATE')); chamadas.push('bloqueio'); },
             ano_letivo: { findUnique: async ({where}) => ({id: where.id, ano: where.id, data_inicio: new Date('2027-02-08T00:00:00Z'), data_fim: new Date('2099-12-18T00:00:00Z')}) },
             turma: {
@@ -92,6 +94,16 @@ test('regular sem matrículas atualiza turno, ano e os cinco horários persistid
     assert.equal((await editar({ ambiente_id: 2, turno: 'MANHA' })).code, 200);
     assert.equal(banco.estado.horarios.find((h) => h.dia_semana === 3).hora_inicio.toISOString().slice(11, 16), '12:30');
     assert.equal(banco.estado.horarios.find((h) => h.dia_semana === 1).hora_inicio.toISOString().slice(11, 16), '07:30');
+});
+
+test('oficina sem matrículas troca faixa por ID e preserva o bloqueio quando existe histórico', async (t) => {
+    const banco = simular(t, { tipo: 'OFICINA' });
+    assert.equal((await editar({ horario_oficina_id: 2 })).code, 200);
+    assert.equal(banco.estado.horarios[0].hora_inicio.toISOString().slice(11, 16), '09:45');
+    assert.equal(banco.estado.horarios[0].hora_fim.toISOString().slice(11, 16), '11:00');
+    banco.estado.matriculas.push('INATIVO');
+    assert.equal((await editar({ horario_oficina_id: 1 })).code, 409);
+    assert.equal(banco.estado.horarios[0].hora_inicio.toISOString().slice(11, 16), '09:45');
 });
 
 test('oficina sem matrículas substitui horários e dias, sem duplicar registros', async (t) => {

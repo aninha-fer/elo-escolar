@@ -81,6 +81,7 @@ api.use(profissionalRoutes);
 api.use(ambienteRoutes);
 api.use(require('./routes/anoLetivoRoutes'));
 api.use(require('./routes/modalidadeRoutes'));
+api.use(require('./routes/horarioRoutes'));
 
 api.get('/health', (req, res) => {
   res.json({ status: 'ok', message: 'API Elo Escolar operando.' });

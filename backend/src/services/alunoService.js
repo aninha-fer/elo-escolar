@@ -1,6 +1,7 @@
 const { sincronizarTurmasExpiradas } = require('./encerramentoTurmaService');
 const { bloquearCalendarios, inicioMatriculaRegular, diaLetivo, fimLetivo, hojeInstituicao } = require('./calendarioLetivo');
 const prisma = require('../prismaClient');
+const { horariosNaData } = require('./horarioVigencia');
 const { comNomeModalidade } = require('./modalidadeService');
 const { paginarIds, formatarPagina } = require('./paginacaoService');
 const { matricularTurmaRegularNaTransacao } = require('./matriculaService');
@@ -288,7 +289,7 @@ async function validarAtivacao(tx, aluno, planejamento, agora) {
     const turma = m.turma;
     if (turma.tipo === 'REGULAR') inicioMatriculaRegular(turma, m.data_inicio ?? undefined);
     if (turma.deleted_at || turma.status !== 'ATIVO' || turma.turno !== aluno.turno) conflitos.push({ turma_id: turma.id, mensagem: `${turma.nome}: turma inativa, excluída ou período incompatível.` });
-    const dias = turma.horarios.map((h) => h.dia_semana);
+    const dias = horariosNaData(turma.horarios, turma.tipo === 'REGULAR' ? inicioMatriculaRegular(turma, m.data_inicio ?? undefined) : hojeInstituicao()).map((h) => h.dia_semana);
     if (turma.tipo === 'REGULAR' ? aluno.dias_frequencia.some((d) => !dias.includes(d)) : dias.some((d) => !aluno.dias_frequencia.includes(d))) {
       conflitos.push({ turma_id: turma.id, mensagem: `${turma.nome}: dias incompatíveis com a frequência do aluno.` });
     }

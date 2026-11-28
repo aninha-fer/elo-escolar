@@ -39,6 +39,22 @@ test('exportação reúne os responsáveis atuais sem duplicar turma ou horário
     assert.equal(grade.oficinas[0].horarios.length, 3);
 });
 
+test('exportação escolhe só a vigência da data de referência e não duplica os dias da turma regular', () => {
+    const registro = aluno(), vinculo = matricula(1, 'REGULAR');
+    vinculo.turma.horarios = [
+        ...vinculo.turma.horarios.map((h) => ({ ...h, data_fim: dia('2026-11-20') })),
+        ...vinculo.turma.horarios.map((h) => ({ ...h, hora_inicio: hora('09:00'), data_inicio: dia('2026-11-21') })),
+    ];
+    registro.matriculas_turmas = [vinculo];
+    const antes = structuredClone(registro);
+    for (const [referencia, inicio] of [['2026-11-20T15:00:00Z', '08:15'], ['2026-11-21T15:00:00Z', '09:00']]) {
+        const horarios = formatarCalendarioAluno(registro, referencia).turmas_regulares[0].horarios;
+        assert.equal(horarios.length, 3);
+        assert.ok(horarios.every((h) => h.inicio === inicio));
+    }
+    assert.deepEqual(registro, antes);
+});
+
 test('grade fixa mantém oficinas nas férias, filtra ano regular e ordena a frequência do aluno', () => {
     const registro = aluno();
     registro.matriculas_turmas = [matricula(1), matricula(2, 'REGULAR'), matricula(3, 'REGULAR')];

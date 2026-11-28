@@ -1,5 +1,6 @@
 const { diaLetivo, contemData, fimLetivo } = require('./calendarioLetivo');
 const prisma = require('../prismaClient');
+const { horariosNaData } = require('./horarioVigencia');
 const { selectVinculosProfissionais, profissionaisDaTurma } = require('./turmaProfissionalService');
 
 const DIA_MS = 86400000;
@@ -103,7 +104,7 @@ async function obterAgendaAlunoService(aluno_id, dataReferencia) {
       if (turma.tipo === 'REGULAR'
         ? !contemData(turma.ano_letivo, dia) || !aluno.dias_frequencia.includes(dia.getUTCDay() || 7)
         : !diaLetivo(calendarios, dia)) continue;
-      for (const horario of turma.horarios) {
+      for (const horario of horariosNaData(turma.horarios, dia)) {
         if (horario.dia_semana !== (dia.getUTCDay() || 7)) continue;
         const inicio = obterInicio(dia, horario.hora_inicio);
         let fim = obterInicio(dia, horario.hora_fim);
