@@ -1,6 +1,59 @@
 # elo-escolar
 Sistema de gestão escolar para a APAE - Estância Velha
 
+## Executar os testes
+
+Instale as dependências separadamente em `backend` e `frontend` com `npm ci`.
+Os testes de integração e navegador precisam de PostgreSQL acessível via
+`TEST_DATABASE_URL` ou, na ausência dela, `DATABASE_URL` do `backend/.env`.
+O usuário do banco deve poder criar schemas. Nenhuma credencial deve ser versionada.
+
+```powershell
+# No diretório backend
+npm test                 # Suíte existente; quatro verificações PostgreSQL são opt-in
+npm run test:integracao   # HTTP real, configurações e concorrência no PostgreSQL
+npm run test:tudo         # Todas as verificações, incluindo os quatro testes opt-in
+
+# No diretório frontend
+npm test                 # Testes Node existentes de componentes, serviços e utilitários
+npm run test:e2e         # Formulários e matrículas no navegador, com API e PostgreSQL reais
+npm run test:tudo        # Ambas as suítes frontend
+npm run lint
+npm run build
+```
+
+O Playwright usa o Chrome instalado por padrão. Para usar o Chromium do Playwright,
+execute `npx playwright install chromium` em `frontend` e defina
+`PLAYWRIGHT_CHANNEL=chromium`. Também é possível usar `PLAYWRIGHT_CHANNEL=msedge`.
+A suíte inicia sua própria API em uma porta livre e o Vite em `127.0.0.1:4189`;
+essa porta precisa estar livre. Não é necessário iniciar o projeto manualmente.
+
+Cada suíte de integração/navegador cria um schema `elo_teste_<UUID>`, aplica todas
+as migrations nele e o remove ao terminar, inclusive quando um teste falha.
+Sessões, usuários e demais registros de teste ficam nesse schema. Os testes não
+executam o seed nem alteram o schema usado pela aplicação. Os dados são fictícios
+e os casos de navegador executam sequencialmente, com limpeza entre testes.
+Uma interrupção forçada do processo pode impedir a limpeza final.
+
+Os testes cobrem os cards e formulários de Configurações, cadastro de aluno com
+responsável e matrícula regular, profissionais, usuários, criação de turmas e
+oficinas, atendimento clínico e inscrição em oficinas. Conferem a persistência
+no banco e os conflitos por intervalo completo. Os testes HTTP exercitam os
+contratos de horários e calendários, validações, permissões, confirmação de
+alteração e respostas 500 sem detalhes internos. Somente os cenários específicos
+de falha inesperada e recuperação da interface injetam erros deliberadamente.
+
+As disputas pela última vaga de turma regular/oficina e pela ativação de rascunho
+usam duas requisições HTTP e transações PostgreSQL simultâneas. Um bloqueio de
+linha e a consulta a `pg_locks` garantem a disputa antes da liberação; os testes
+verificam capacidade e ausência de gravações parciais.
+
+O relatório HTML do navegador fica em `frontend/playwright-report/index.html`.
+Falhas guardam screenshot e trace em `frontend/test-results`; ambos os diretórios
+são ignorados pelo Git. A aprovação desses cenários não significa cobertura total
+das interfaces: edição, exclusão e todas as combinações de regras de cada módulo
+ainda precisam de ampliação conforme a evolução do projeto.
+
 ## Horários das turmas
 
 Configurações permite editar o cronograma regular de cada turno, de segunda a
