@@ -1,4 +1,5 @@
 const { z } = require('zod');
+const { horaDTO } = require('./horarioDTO');
 
 const listarTurmasQueryDTO = z.object({
   tipo: z.enum(['REGULAR', 'OFICINA'], {
@@ -33,6 +34,8 @@ const criarTurmaDTO = z.object({
   ano_letivo_id: inteiroOpcional(z.number().int().positive()),
   descricao: z.string().trim().nullish(),
   profissionais_ids: profissionaisIdsDTO,
+  horario_oficina_id: z.number().int().positive().max(2147483647).optional(),
+  horarios_versao: z.string().min(1).optional(),
   hora_inicio: z.string().optional(),
   hora_fim: z.string().optional(),
   dias_semana: z.array(z.number().int().min(1).max(7)).default([])
@@ -43,11 +46,10 @@ const criarTurmaDTO = z.object({
     return;
   }
 
-  const faixas = dados.turno === 'MANHA'
-    ? [['08:15', '09:15'], ['09:45', '11:00']]
-    : [['13:30', '14:45'], ['15:15', '16:30']];
-  if (!faixas.some(([inicio, fim]) => dados.hora_inicio === inicio && dados.hora_fim === fim)) {
-    erro('hora_inicio', 'Selecione uma faixa de horário válida para o turno da oficina.');
+  if (dados.horario_oficina_id === undefined) {
+    if (!horaDTO.safeParse(dados.hora_inicio).success || !horaDTO.safeParse(dados.hora_fim).success || dados.hora_inicio >= dados.hora_fim) {
+      erro('hora_inicio', 'Selecione uma faixa de horário cadastrada para a oficina.');
+    }
   }
   if (dados.dias_semana.length === 0) erro('dias_semana', 'Selecione ao menos um dia da semana da oficina.');
 });
@@ -80,6 +82,8 @@ const editarTurmaDTO = z.object({
   capacidade_maxima: z.number().int().nonnegative().nullable(),
   descricao: z.string().trim().nullable(),
   profissionais_ids: profissionaisIdsDTO,
+  horario_oficina_id: z.number().int().positive().max(2147483647),
+  horarios_versao: z.string().min(1),
   hora_inicio: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
   hora_fim: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
   dias_semana: z.array(z.number().int().min(1).max(5)).nonempty(),

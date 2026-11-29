@@ -1,8 +1,7 @@
 import { useState } from 'react';
 import { Modal } from '../../components/Modal';
-import { Button } from '../../components/Button';
 import { CarregarMais } from '../../components/CarregarMais';
-import EditIcon from '../../components/icons/EditIcon';
+import { Edit } from 'react-feather';
 import { useListagemInfinita } from '../../hooks/useListagemInfinita';
 import { anosLetivosService } from '../../services/anosLetivosService';
 import { hojeInstituicao, periodoLetivo } from '../../utils/anoLetivo';
@@ -10,6 +9,7 @@ import { FormularioAnoLetivo } from './FormularioAnoLetivo';
 import { CardConfiguracao } from './CardConfiguracao';
 import { FormularioModalidade } from './FormularioModalidade';
 import { modalidadesService } from '../../services/modalidadesService';
+import { HorariosConfiguracao } from './HorariosConfiguracao';
 
 export function Configuracoes() {
     const [editando, setEditando] = useState(null);
@@ -22,33 +22,39 @@ export function Configuracoes() {
         <header>
             <h1 id="alunos-titulo" className="text-xl font-bold text-text-main">Configurações</h1>
         </header>
-        <div className="grid grid-cols-1 items-start gap-lg lg:grid-cols-2">
+        <div className="flex w-full flex-col gap-lg">
                 <CardConfiguracao titulo="Calendários cadastrados" descricao="Histórico dos períodos letivos da instituição." conteudoComPadding={false}
-                    acao={<Button data-testid="calendario-cadastrar" type="button" aria-haspopup="dialog" onClick={() => setCadastro('calendario')}>Cadastrar calendário</Button>}>
+                    testIdCadastro="calendario-cadastrar" rotuloCadastro="Cadastrar calendário" onCadastrar={() => setCadastro('calendario')}>
                     <ul className="divide-y divide-slate-200">{listagem.itens.map((calendario) => {
                         const encerrado = calendario.data_fim.slice(0, 10) < hoje;
                         const futuro = calendario.data_inicio.slice(0, 10) > hoje;
-                        return <li key={calendario.id} className="flex flex-wrap items-center gap-md p-lg">
-                            <span className={`rounded-md p-md text-sm font-bold ${!encerrado && !futuro ? 'bg-emerald-50 text-success' : 'bg-blue-50 text-secondary'}`}>{calendario.ano}</span>
-                            <span className="text-sm font-semibold text-text-main">{periodoLetivo(calendario)}</span>
-                            <span className={`rounded-full px-sm py-xs text-xs ${encerrado ? 'bg-slate-100 text-text-muted' : futuro ? 'bg-blue-50 text-secondary' : 'bg-emerald-50 text-success'}`}>
-                                {encerrado ? 'Encerrado' : futuro ? 'Planejado' : 'Em andamento'}
-                            </span>
+                        return <li key={calendario.id} className="flex min-h-[86px] items-center gap-5 px-lg py-[18px] max-[600px]:gap-3 max-[600px]:p-md">
+                            <span className={`flex h-12 w-14 shrink-0 items-center justify-center rounded-sm text-base font-bold max-[600px]:h-11 max-[600px]:w-12 max-[600px]:text-sm max-[600px]:leading-6 ${!encerrado && !futuro ? 'bg-emerald-50 text-success' : 'bg-blue-50 text-blue-600'}`}>{calendario.ano}</span>
+                            <div className="min-w-0 flex-1">
+                                <div className="flex flex-wrap items-center gap-2.5 text-sm font-semibold leading-5 text-primary">
+                                    <span>{periodoLetivo(calendario)}</span>
+                                    <span className={`rounded-full px-sm py-0.5 text-xs font-normal leading-[18px] ${encerrado ? 'bg-slate-100 text-slate-500' : futuro ? 'bg-blue-50 text-blue-600' : 'bg-emerald-50 text-success'}`}>
+                                        {encerrado ? 'Encerrado' : futuro ? 'Planejado' : 'Em andamento'}
+                                    </span>
+                                </div>
+                                <p className="mt-xs text-xs leading-[18px] text-[#71829c]">Período oficial de atividades escolares</p>
+                            </div>
                             <button data-testid={`calendario-${calendario.id}-editar`} type="button" aria-label={`Editar calendário de ${calendario.ano}`}
                                 onClick={() => setEditando(calendario)} disabled={encerrado && calendario.possui_turmas}
-                                className="flex size-xl ml-auto rounded-sm border border-slate-200 items-center justify-center text-text-main hover:bg-bg-main disabled:opacity-40 [&>svg]:size-5">
-                                <EditIcon />
+                                className="ml-auto flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-sm border border-slate-200 text-primary hover:bg-bg-main disabled:cursor-not-allowed disabled:opacity-40">
+                                <Edit size={18} strokeWidth={1.5} aria-hidden="true" />
                             </button>
                         </li>;
                     })}</ul>
                     {!listagem.carregando && !listagem.erro && !listagem.total && <p className="p-lg text-sm text-text-muted">Nenhum calendário cadastrado.</p>}
-                    <CarregarMais listagem={listagem} testId="calendarios-listagem" />
+                    {(listagem.carregando || listagem.erro || listagem.temMais || listagem.carregandoMais || listagem.erroMais) && <CarregarMais listagem={listagem} testId="calendarios-listagem" />}
                 </CardConfiguracao>
+                <HorariosConfiguracao />
                 <CardConfiguracao titulo="Modalidades cadastradas" descricao="As modalidades cadastradas não podem ser editadas." conteudoComPadding={false}
-                    acao={<Button data-testid="modalidade-cadastrar" type="button" aria-haspopup="dialog" onClick={() => setCadastro('modalidade')}>Cadastrar modalidade</Button>}>
-                    <ul className="divide-y divide-slate-200">{modalidades.itens.map((modalidade) => <li key={modalidade.id} className="p-lg text-sm font-semibold text-text-main">{modalidade.nome}</li>)}</ul>
+                    testIdCadastro="modalidade-cadastrar" rotuloCadastro="Cadastrar modalidade" onCadastrar={() => setCadastro('modalidade')}>
+                    <ul className="divide-y divide-slate-200">{modalidades.itens.map((modalidade) => <li key={modalidade.id} className="px-lg py-md text-sm font-medium text-text-main">{modalidade.nome}</li>)}</ul>
                     {!modalidades.carregando && !modalidades.erro && !modalidades.total && <p className="p-lg text-sm text-text-muted">Nenhuma modalidade cadastrada.</p>}
-                    <CarregarMais listagem={modalidades} testId="modalidades-listagem" />
+                    {(modalidades.carregando || modalidades.erro || modalidades.temMais || modalidades.carregandoMais || modalidades.erroMais) && <CarregarMais listagem={modalidades} testId="modalidades-listagem" />}
                 </CardConfiguracao>
         </div>
         <Modal testId="calendario-cadastro" isOpen={cadastro === 'calendario'} onClose={() => setCadastro(null)} title="Cadastrar ano letivo"

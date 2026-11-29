@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const prisma = require('../prismaClient');
+const { clienteHorariosTeste } = require('../testHelpers/horarios');
 test.beforeEach((t) => {
     const original = prisma.turma.findMany;
     prisma.turma.findMany = t.mock.fn(async () => []);
@@ -30,6 +31,7 @@ function simularTransacao(t, { cargo = 'Professor', profissionalExiste = true, s
     prisma.$transaction = t.mock.fn(async (callback, options) => {
         assert.equal(options.isolationLevel, 'ReadCommitted');
         const resultado = await callback({
+            ...clienteHorariosTeste(),
             $queryRaw: async () => [],
             ano_letivo: { findUnique: async ({where}) => ({id: where.id, ano: where.id, data_inicio: new Date('2026-02-03T00:00:00Z'), data_fim: new Date('2099-12-19T00:00:00Z')}) },
             funcionario: { findUnique: async () => profissionalExiste ? { cargo, pessoa: { status_geral: 'ATIVO' } } : null },
@@ -98,7 +100,7 @@ test('entradas inválidas são recusadas antes da transação', async (t) => {
         { ...regular, ano_letivo_id: 2026.5 }, { ...regular, ambiente_id: 0 }, { ...regular, ambiente_id: undefined }, { ...regular, ambiente_id: null },
         { ...oficina, dias_semana: [] }, { ...oficina, dias_semana: [0] }, { ...oficina, dias_semana: [8] },
         { ...oficina, dias_semana: [1.5] }, { ...oficina, hora_inicio: undefined },
-        { ...oficina, hora_fim: '11:00' }, { ...oficina, turno: 'TARDE' }
+        { ...oficina, hora_fim: '07:00' }, { ...oficina, hora_inicio: '25:00' }
     ]) await assert.rejects(criarTurmaService(dados), { name: 'ZodError' });
 });
 

@@ -1,6 +1,52 @@
 # elo-escolar
 Sistema de gestão escolar para a APAE - Estância Velha
 
+## Horários das turmas
+
+Configurações permite editar o cronograma regular de cada turno, de segunda a
+sexta-feira, e cadastrar faixas de oficinas. A configuração inicial preserva
+07:30–11:30 para o turno da manhã, com quarta-feira às 12:30–16:30, e
+12:30–16:30 para o turno da tarde. As faixas iniciais de oficinas são
+08:15–09:15, 09:45–11:00, 13:30–14:45 e 15:15–16:30.
+
+Alterações regulares valem automaticamente no dia seguinte em America/Sao_Paulo,
+para todas as turmas do turno que ainda possuem período letivo futuro, inclusive
+as inativas. Matrículas ativas e provisórias mantêm seus registros. O calendário
+consulta os horários vigentes na data de cada aula, preservando as semanas
+anteriores. Outra edição no mesmo dia substitui apenas os horários de amanhã.
+Não há seleção de data nem agendamento de alterações pelo usuário.
+
+Cada oficina utiliza uma única faixa nos dias escolhidos. As faixas cadastradas
+não podem ser editadas ou removidas. Faixas sobrepostas e com início igual e
+término diferente são permitidas; duplicatas exatas são recusadas. O início até
+12:00 define manhã, e a partir de 12:01 define tarde, independentemente do término.
+Novas faixas devem terminar após o início no mesmo dia. O cronograma individual
+de uma oficina só pode ser trocado enquanto ela não possui matrículas/histórico.
+Conflitos continuam considerando o intervalo completo e a capacidade da turma.
+
+Os endpoints administrativos são `GET /api/horarios`,
+`POST /api/horarios/oficinas` (`hora_inicio`, `hora_fim`) e
+`PATCH /api/horarios/regulares/:turno` (`dias` e `versao`). A versão evita
+sobrescrever alterações feitas enquanto o formulário estava aberto.
+Criação/edição de oficinas aceita `horario_oficina_id`; o contrato anterior com
+início/fim continua aceito quando corresponde a uma faixa cadastrada.
+Listagens de turmas retornam somente os horários vigentes hoje; a agenda resolve
+a vigência por data. A sobreposição de turma regular com oficinas e clínica
+continua permitida.
+
+Aplique a migration `20261128000000_parametrizacao_horarios` em `backend`, com
+`npx prisma migrate deploy`, e gere o cliente com `npx prisma generate` antes de
+reiniciar a API. A migration mantém todos os horários existentes intactos e não
+utiliza o seed. Não execute o seed para atualizar dados existentes.
+
+O teste opcional da migration no PostgreSQL usa schema isolado com rollback:
+
+```powershell
+$env:TESTAR_HORARIOS_POSTGRES = '1'
+node --test src/services/horarioService.test.js
+Remove-Item Env:TESTAR_HORARIOS_POSTGRES
+```
+
 ## Equipe de turmas e oficinas
 
 Cadastro, edição e criação a partir de outra turma recebem `profissionais_ids`, uma

@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const prisma = require('../prismaClient');
+const { horariosTeste } = require('../testHelpers/horarios');
 const { editarAlunoService, criarAlunoService, listarAlunosService, obterAlunoService, obterOficinasService, obterAtendimentosService, alterarStatusAlunoService, excluirAlunoService } = require('./alunoService');
 const { criarOcorrenciaService, listarOcorrenciasService, editarOcorrenciaService, excluirOcorrenciaService } = require('./ocorrenciaService');
 const { matricularOficinasService, matricularTurmaRegularService, removerMatriculaProvisoriaService, cancelarOficinaService } = require('./matriculaService');
@@ -16,9 +17,137 @@ const { buscarIdentidadePorId } = require('./authService');
 const { prepararNovaTurmaService, criarTurmaAPartirService } = require('./turmaService');
 const { criarAnoLetivoService, editarAnoLetivoService } = require('./anoLetivoService');
 const { sincronizarTurmasExpiradas } = require('./encerramentoTurmaService');
+const { listarHorariosService, editarHorarioRegularService, criarHorarioOficinaService } = require('./horarioService');
 
 const data = (valor) => new Date(`${valor}T00:00:00.000Z`);
 const hora = (valor) => new Date(`1970-01-01T${valor}:00.000Z`);
+
+function prepararHorarios(t) {
+  const regulares = [turma(10, 'REGULAR', 5), { ...turma(11, 'REGULAR'), status: 'INATIVO' },
+    { ...turma(12, 'REGULAR'), ano_letivo_id: 2027 }, { ...turma(20, 'REGULAR'), turno: 'TARDE' }];
+  const configurados = horariosTeste().horario_regular;
+  return simularBanco(t, { turma: regulares, pessoa: [pessoaEdicao], ambiente: [{ id: 2, nome: 'Sala' }],
+    aluno: [aluno(1, 'ATIVO'), aluno(2)],
+    turma_horario: regulares.flatMap((turma, i) => configurados.filter((h) => h.turno === turma.turno).map((h) => ({
+      id: i * 10 + h.dia_semana, turma_id: turma.id, dia_semana: h.dia_semana,
+      hora_inicio: h.hora_inicio, hora_fim: h.hora_fim, data_inicio: null, data_fim: null,
+    }))),
+    matricula_turma: [
+      { id: 50, aluno_id: 1, turma_id: 10, status: 'ATIVO', data_inicio: data('2026-01-01'), data_fim: null },
+      { id: 51, aluno_id: 2, turma_id: 10, status: 'PROVISORIO', data_inicio: null, data_fim: null },
+    ],
+  });
+}
+
+async function mudarCronograma(turno = 'MANHA', inicio = '08:00') {
+  const configuracao = (await listarHorariosService()).regulares.find((c) => c.turno === turno);
+  const dias = (configuracao.proximo ?? configuracao.vigente).dias.map((d) => ({ ...d,
+    hora_inicio: d.dia_semana === 3 ? '13:00' : inicio, hora_fim: d.dia_semana === 3 ? '17:00' : '12:00' }));
+  return editarHorarioRegularService(turno, { dias, versao: configuracao.versao });
+}
+
+test('alteração regular atualiza amanhã todas as turmas do turno, preservando hoje, matrículas e quarta à tarde', async (t) => {
+  const banco = prepararHorarios(t), matriculas = structuredClone(banco.matricula_turma);
+  const originais = structuredClone(banco.turma_horario.filter((h) => h.turma_id === 20));
+  assert.deepEqual(await mudarCronograma(), { data_inicio: '2026-11-03' });
+  assert.deepEqual(banco.matricula_turma, matriculas);
+  assert.deepEqual(banco.turma_horario.filter((h) => h.turma_id === 20), originais);
+  for (const id of [10, 11, 12]) {
+    const horarios = banco.turma_horario.filter((h) => h.turma_id === id);
+    assert.equal(horarios.length, 10);
+    assert.equal(horarios.filter((h) => !h.data_inicio && +h.data_fim === +data('2026-11-02')).length, 5);
+  }
+  const agenda = await obterAgendaAlunoService(1, '2026-11-02');
+  assert.deepEqual(agenda.eventos.map((e) => [e.data, e.hora_inicio, e.hora_fim]), [
+    ['2026-11-02', '07:30', '11:30'], ['2026-11-03', '08:00', '12:00'], ['2026-11-04', '13:00', '17:00'],
+    ['2026-11-05', '08:00', '12:00'], ['2026-11-06', '08:00', '12:00'],
+  ]);
+  assert.equal((await obterAgendaAlunoService(2, '2026-11-02')).eventos[1].status, 'PROVISORIO');
+  assert.equal((await obterTurmaService(10)).horarios.length, 5);
+  assert.equal((await obterTurmaService(10)).horarios[0].hora_inicio.toISOString().slice(11, 16), '07:30');
+  t.mock.timers.setTime(new Date('2026-11-03T03:00:00Z').getTime());
+  assert.equal((await obterTurmaService(10)).horarios[0].hora_inicio.toISOString().slice(11, 16), '08:00');
+  assert.equal((await obterAgendaAlunoService(1, '2026-10-26')).eventos[0].hora_inicio, '07:30');
+});
+
+test('edições no mesmo dia substituem apenas amanhã; edições em dias posteriores mantêm todas as vigências', async (t) => {
+  const banco = prepararHorarios(t);
+  await mudarCronograma(); await mudarCronograma('MANHA', '08:30');
+  assert.equal(banco.turma_horario.filter((h) => h.turma_id === 10).length, 10);
+  assert.equal(banco.horario_regular.filter((h) => h.turno === 'MANHA').length, 10);
+  t.mock.timers.setTime(new Date('2026-11-03T15:00:00Z').getTime());
+  await mudarCronograma('MANHA', '09:00');
+  assert.equal(banco.turma_horario.filter((h) => h.turma_id === 10).length, 15);
+  const eventos = (await obterAgendaAlunoService(1, '2026-11-02')).eventos;
+  assert.deepEqual(eventos.map((e) => e.hora_inicio), ['07:30', '08:30', '13:00', '09:00', '09:00']);
+  assert.equal((await listarHorariosService()).regulares[0].proximo.data_inicio, '2026-11-04');
+});
+
+test('falha ao aplicar cronograma desfaz parâmetros e horários de todas as turmas', async (t) => {
+  const banco = prepararHorarios(t), antes = structuredClone(banco), original = prisma.$transaction;
+  prisma.$transaction = (callback, opcoes) => original(async (tx) => {
+    tx.turma_horario.createMany = async () => { throw new Error('Falha ao aplicar horários'); };
+    return callback(tx);
+  }, opcoes);
+  await assert.rejects(mudarCronograma(), /Falha ao aplicar horários/);
+  assert.deepEqual(banco, antes);
+});
+
+test('início automático usa amanhã em Brasília mesmo quando UTC já mudou de dia', async (t) => {
+  prepararHorarios(t);
+  t.mock.timers.setTime(new Date('2026-11-03T02:59:59Z').getTime());
+  assert.deepEqual(await mudarCronograma(), { data_inicio: '2026-11-03' });
+});
+
+test('salvar cronograma sem alterações não cria versões nem modifica turmas', async (t) => {
+  const banco = prepararHorarios(t), antes = structuredClone(banco);
+  const configuracao = (await listarHorariosService()).regulares[0];
+  const resultado = await editarHorarioRegularService('MANHA', { dias: configuracao.vigente.dias, versao: configuracao.versao });
+  assert.equal(resultado.alterado, false);
+  assert.deepEqual(banco, antes);
+});
+
+test('formulário desatualizado recebe conflito e não sobrescreve o cronograma nem cria turma diferente da revisão', async (t) => {
+  const banco = prepararHorarios(t), anterior = (await listarHorariosService()).regulares[0];
+  await mudarCronograma(); const antes = structuredClone(banco);
+  await assert.rejects(editarHorarioRegularService('MANHA', { dias: anterior.vigente.dias, versao: anterior.versao }), { statusCode: 409 });
+  await assert.rejects(criarTurmaService({ tipo: 'REGULAR', nome: 'Revisar', turno: 'MANHA', ano_letivo_id: 2026,
+    profissionais_ids: [1], ambiente_id: 2, horarios_versao: anterior.versao }), { statusCode: 409 });
+  assert.deepEqual(banco, antes);
+});
+
+test('turma criada após alteração usa o cronograma atual hoje e o novo amanhã, inclusive no próximo ano', async (t) => {
+  const banco = prepararHorarios(t); await mudarCronograma();
+  const nova = await criarTurmaService({ tipo: 'REGULAR', nome: 'Nova', turno: 'MANHA', ano_letivo_id: 2027,
+    profissionais_ids: [1], ambiente_id: 2 });
+  assert.equal(nova.horarios.length, 5);
+  assert.equal(banco.turma_horario.filter((h) => h.turma_id === nova.id).length, 10);
+  await matricularTurmaRegularService({ aluno_id: 3, turma_id: nova.id }).catch((erro) => { assert.equal(erro.statusCode, 404); });
+  t.mock.timers.setTime(new Date('2027-02-08T12:00:00Z').getTime());
+  assert.equal((await obterTurmaService(nova.id)).horarios[0].hora_inicio.toISOString().slice(11, 16), '08:00');
+});
+
+test('oficinas com início igual e duração diferente usam IDs distintos e conflitam pelo intervalo completo', async (t) => {
+  const banco = simularEquipe(t, { turma_horario: [], turma: [] });
+  const cadastrar = prisma.horario_oficina.create;
+  prisma.horario_oficina.create = async (entrada) => {
+    const registro = await cadastrar(entrada); banco.horario_oficina.push(registro); return registro;
+  };
+  const curta = await criarHorarioOficinaService({ hora_inicio: '10:00', hora_fim: '10:30' });
+  const longa = await criarHorarioOficinaService({ hora_inicio: '10:00', hora_fim: '11:30' });
+  assert.notEqual(curta.id, longa.id);
+  const entrada = { tipo: 'OFICINA', nome: 'Oficina', turno: 'MANHA', profissionais_ids: [1], ambiente_id: 2, dias_semana: [1] };
+  const primeira = await criarTurmaService({ ...entrada, horario_oficina_id: longa.id });
+  assert.equal(primeira.horarios[0].hora_fim.toISOString().slice(11, 16), '11:30');
+  const faixa = await criarHorarioOficinaService({ hora_inicio: '11:00', hora_fim: '12:00' });
+  const segunda = await criarTurmaService({ ...entrada, horario_oficina_id: faixa.id });
+  await matricularOficinasService({ aluno_id: 2, oficinas_ids: [primeira.id] });
+  await assert.rejects(matricularOficinasService({ aluno_id: 2, oficinas_ids: [segunda.id] }), { isConflict: true });
+  assert.equal(banco.matricula_turma.length, 1);
+  await assert.rejects(criarTurmaService({ ...entrada, horario_oficina_id: 9999 }), { statusCode: 400 });
+  await assert.rejects(criarTurmaService({ ...entrada, horario_oficina_id: longa.id, turno: 'TARDE' }), { statusCode: 400 });
+  await assert.rejects(criarTurmaService({ ...entrada, horario_oficina_id: longa.id, hora_fim: '10:30' }), { statusCode: 400 });
+});
 
 test('Home mostra somente regulares ativas do ano solicitado, inclusive antes do período letivo', async (t) => {
   simularBanco(t, { turma: [turma(20, 'REGULAR'), { ...turma(30, 'REGULAR'), ano_letivo_id: 2027 },
@@ -989,7 +1118,7 @@ test('DELETE de profissional exige administração, retorna conflito e depois oc
 // Transações com gravações pendentes e bloqueios por registro para exercitar os services juntos.
 function simularBanco(t, inicial = {}) {
   t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-11-02T12:00:00.000Z') });
-  const estado = { ano_letivo: [{ id: 2026, ano: 2026, data_inicio: data('2026-02-03'), data_fim: data('2026-12-19') }, { id: 2027, ano: 2027, data_inicio: data('2027-02-08'), data_fim: data('2027-12-18') }], aluno: [aluno(1), aluno(2, 'ATIVO'), aluno(3, 'ATIVO')], pessoa: [],
+  const estado = { ...horariosTeste(), ano_letivo: [{ id: 2026, ano: 2026, data_inicio: data('2026-02-03'), data_fim: data('2026-12-19') }, { id: 2027, ano: 2027, data_inicio: data('2027-02-08'), data_fim: data('2027-12-18') }], aluno: [aluno(1), aluno(2, 'ATIVO'), aluno(3, 'ATIVO')], pessoa: [],
     turma: [turma(10), turma(20, 'REGULAR')], matricula_turma: [], atendimento_clinico: [], atendimento_sessao: [],
     aluno_responsavel: [], aluno_dados_medicos: [], usuario: [], funcionario: [{ id: 1, pessoa_id: 10, nome: 'Ana', cargo: 'Professor' }, { id: 2, pessoa_id: 11, nome: 'Bruno', cargo: 'Professor' }], ...inicial };
   estado.turma_profissional = inicial.turma_profissional ?? estado.turma.map((turma) => ({

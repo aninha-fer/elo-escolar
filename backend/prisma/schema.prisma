@@ -203,14 +203,36 @@ model turma_profissional {
 }
 
 model turma_horario {
-  id          Int      @id @default(autoincrement())
+  id          Int       @id @default(autoincrement())
   turma_id    Int
-  turma       turma    @relation(fields: [turma_id], references: [id])
+  turma       turma     @relation(fields: [turma_id], references: [id])
   dia_semana  Int
-  hora_inicio DateTime @db.Time
-  hora_fim    DateTime @db.Time
+  hora_inicio DateTime  @db.Time
+  hora_fim    DateTime  @db.Time
+  data_inicio DateTime? @db.Date
+  data_fim    DateTime? @db.Date
 
   @@index([turma_id])
+}
+
+model horario_regular {
+  id          Int          @id @default(autoincrement())
+  turno       turno_padrao
+  dia_semana  Int
+  hora_inicio DateTime     @db.Time
+  hora_fim    DateTime     @db.Time
+  data_inicio DateTime     @db.Date
+
+  @@unique([turno, data_inicio, dia_semana])
+}
+
+model horario_oficina {
+  id          Int          @id @default(autoincrement())
+  turno       turno_padrao
+  hora_inicio DateTime     @db.Time
+  hora_fim    DateTime     @db.Time
+
+  @@unique([turno, hora_inicio, hora_fim])
 }
 
 model matricula_turma {
