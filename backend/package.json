@@ -5,6 +5,8 @@
   "main": "index.js",
   "scripts": {
     "test": "node --test src/services/*.test.js",
+    "test:integracao": "node --require dotenv/config --test tests/integration/*.test.js",
+    "test:tudo": "node scripts/testar-tudo.js",
     "postinstall": "prisma skills sync || exit 0",
     "dev": "nodemon src/server.js",
     "auth:criar-admin": "node scripts/criar-primeiro-admin.js",
