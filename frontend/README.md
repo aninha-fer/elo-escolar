@@ -1,5 +1,23 @@
 # React + Vite
 
+## Deploy na Vercel
+
+Use `frontend` como Root Directory do projeto. Configure as variáveis abaixo
+em cada ambiente utilizado (Production, Preview ou ambiente personalizado):
+
+| Variável | Valor |
+| --- | --- |
+| `RENDER_API_ORIGIN` | Origem HTTPS do backend daquele ambiente, sem `/api` e sem barra no final |
+| `VITE_API_URL` | `/api` |
+
+O `vercel.ts` usa `$RENDER_API_ORIGIN` com a lista `env` da rota. A Vercel
+resolve a referência com as variáveis do deploy, sem depender de `process.env`
+durante a compilação da configuração. A rota `/api` é encaminhada ao backend;
+arquivos estáticos são servidos antes do fallback das páginas para `index.html`.
+
+Depois de alterar uma variável na Vercel, faça um novo deploy. Uma variável
+configurada somente em Production não fica disponível em Preview.
+
 This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
 
 Currently, two official plugins are available:
