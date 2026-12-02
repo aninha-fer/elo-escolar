@@ -11,7 +11,7 @@ function corresponde(registro, filtro) {
     return Object.entries(filtro).every(([campo, esperado]) => {
         if (campo === 'AND') return esperado.every((item) => corresponde(registro, item));
         if (campo === 'OR') return esperado.some((item) => corresponde(registro, item));
-        const atual = registro[campo];
+        const atual = ['deleted_at', 'data_fim'].includes(campo) ? registro[campo] ?? null : registro[campo];
         if (esperado === null || typeof esperado !== 'object') return atual === esperado;
         if ('not' in esperado) return atual != null && atual !== esperado.not;
         if ('in' in esperado) return esperado.in.includes(atual);
@@ -41,9 +41,9 @@ function oficina(alteracoes = {}) {
 
 function sessao(alteracoes = {}) {
     return {
-        id: 20, atendimento_clinico_id: 30, status: 'ATIVO', data_sessao: data('2026-11-02'),
+        id: 20, atendimento_clinico_id: 30, status: 'ATIVO', data_cancelamento: null, data_sessao: data('2026-11-02'),
         hora_inicio: hora('09:30'), duracao_minutos: 60,
-        atendimento_clinico: { aluno_id: 1, status: 'ATIVO', modalidade: 'Fisioterapia' },
+        atendimento_clinico: { aluno_id: 1, status: 'ATIVO', data_cancelamento: null, modalidade_cadastrada: { nome: 'Fisioterapia' } },
         ...alteracoes
     };
 }
@@ -51,12 +51,12 @@ function sessao(alteracoes = {}) {
 function simularBanco(t, {
     aluno = { id: 1, status: 'ATIVO', turno: 'MANHA', dias_frequencia: [1, 2, 3, 4, 5, 6, 7] },
     oficinas = [oficina()], sessoes = [], matriculas = [], vagas = [], falharNaMatricula,
-    agora = '2026-11-02T12:00:00.000Z'
+    agora = '2026-11-02T11:00:00.000Z'
 } = {}) {
     t.mock.timers.enable({ apis: ['Date'], now: new Date(agora) });
     const estado = { transacoes: [], matriculas: [], sessoes: [], atendimentos: [], eventos: [], atualizacoes: new Map() };
     const listarMatriculas = () => [...matriculas, ...estado.matriculas]
-        .map((item) => ({ ...item, ...estado.atualizacoes.get(item.id) }));
+        .map((item) => ({ aluno: aluno ? { deleted_at: null, ...aluno } : null, ...item, ...estado.atualizacoes.get(item.id) }));
     estado.listarMatriculas = listarMatriculas;
     let fila = Promise.resolve();
     const original = prisma.$transaction;
@@ -67,7 +67,11 @@ function simularBanco(t, {
         const atualizacoes = new Map();
         let liberar;
         const tx = {
+            modalidade: { findUnique: async () => ({ id: 1, nome: 'Fisioterapia' }) },
+            ano_letivo: { findMany: async () => [{ id: 2026, ano: 2026, data_inicio: data('2026-02-03'), data_fim: data('2027-12-19') }] },
             $queryRaw: t.mock.fn(async (sql, id) => {
+                if (sql.join('?').includes('pg_advisory')) return [];
+                if (sql.join('?').includes('FROM "funcionario"')) return [];
                 if (sql.join('?').includes('FROM "turma"')) {
                     assert.ok(oficinas.some((item) => item.id === id));
                     return [];
@@ -80,6 +84,7 @@ function simularBanco(t, {
                 estado.eventos.push('bloqueio');
                 return [];
             }),
+            funcionario: { findUnique: async () => ({ pessoa: { status_geral: 'ATIVO' } }) },
             aluno: { findUnique: t.mock.fn(async () => {
                 estado.eventos.push('aluno');
                 return aluno;
@@ -116,20 +121,20 @@ function simularBanco(t, {
                 findMany: t.mock.fn(async ({ where }) => [...sessoes, ...estado.sessoes].filter((item) => corresponde(item, where))),
                 createMany: t.mock.fn(async ({ data: registros }) => {
                     pendentes.sessoes.push(...registros.map((registro, indice) => ({
-                        id: 200 + indice, ...registro,
-                        atendimento_clinico: pendentes.atendimentos.find((item) => item.id === registro.atendimento_clinico_id)
+                        id: 200 + indice, data_cancelamento: null, ...registro,
+                        atendimento_clinico: { ...pendentes.atendimentos.find((item) => item.id === registro.atendimento_clinico_id), modalidade_cadastrada: { nome: 'Fisioterapia' } }
                     })));
                     return { count: registros.length };
                 })
             },
             atendimento_clinico: {
                 create: t.mock.fn(async ({ data: registro }) => {
-                    const novo = { id: 300 + pendentes.atendimentos.length, ...registro };
+                    const novo = { id: 300 + pendentes.atendimentos.length, data_cancelamento: null, ...registro };
                     pendentes.atendimentos.push(novo);
                     return novo;
                 }),
                 findUnique: t.mock.fn(async ({ where }) => ({
-                    ...pendentes.atendimentos.find((item) => item.id === where.id), sessoes: pendentes.sessoes
+                    ...pendentes.atendimentos.find((item) => item.id === where.id), modalidade_cadastrada: { nome: 'Fisioterapia' }, sessoes: pendentes.sessoes
                 }))
             }
         };
@@ -194,7 +199,7 @@ for (const [dia_semana, impede] of [[5, true], [6, false]]) {
             horarios: [{ dia_semana, hora_inicio: hora('09:00'), hora_fim: hora('10:00') }]
         })] });
         await agendarAtendimentoService({
-            aluno_id: 1, profissional_id: 2, modalidade: 'Fisioterapia',
+            aluno_id: 1, profissional_id: 2, modalidade_id: 1,
             tipo_recorrencia: 'MENSAL', data_inicio: '2026-11-30', data_termino: '2027-01-30',
             hora_inicio: '09:30', duracao_minutos: 60, frequencia: 1
         });
@@ -250,7 +255,7 @@ test('consulta apenas sessões e atendimentos ativos do aluno', async (t) => {
     await matricularOficinasService(pedido);
     assert.equal(banco.matriculas.length, 1);
     assert.deepEqual(banco.transacoes[0].atendimento_sessao.findMany.mock.calls[0].arguments[0].where,
-        { status: 'ATIVO', atendimento_clinico: { aluno_id: 1, status: 'ATIVO' } });
+        { status: 'ATIVO', data_cancelamento: null, atendimento_clinico: { aluno_id: 1, status: 'ATIVO', data_cancelamento: null } });
 });
 
 test('não grava nenhuma oficina quando somente uma do lote conflita', async (t) => {
@@ -346,13 +351,13 @@ for (const primeiro of ['atendimento', 'oficina']) {
     test(`serializa matrícula e atendimento simultâneos, com ${primeiro} primeiro`, async (t) => {
         const banco = simularBanco(t);
         const criarAtendimento = () => agendarAtendimentoService({
-            aluno_id: 1, profissional_id: 2, modalidade: 'Fisioterapia', tipo_recorrencia: 'EVENTUAL',
+            aluno_id: 1, profissional_id: 2, modalidade_id: 1, tipo_recorrencia: 'EVENTUAL',
             data_inicio: '2026-11-02', hora_inicio: '09:30', duracao_minutos: 60
         });
         const matricular = () => matricularOficinasService(pedido);
         const operacoes = primeiro === 'atendimento' ? [criarAtendimento, matricular] : [matricular, criarAtendimento];
         const resultados = await Promise.allSettled(operacoes.map((operacao) => operacao()));
-        assert.equal(resultados[0].status, 'fulfilled');
+        assert.equal(resultados[0].status, 'fulfilled', resultados[0].reason?.stack);
         assert.equal(resultados[1].status, 'rejected');
         assert.equal(resultados[1].reason.isConflict, true);
         assert.equal(banco.matriculas.length + banco.atendimentos.length, 1);
@@ -479,7 +484,7 @@ test('fluxo completo mantém ontem na agenda, remove hoje e permite reinscriçã
     const turma = oficina({ capacidade_maxima: 1, horarios: [1, 2, 3].map((dia) => ({
         id: dia, dia_semana: dia, hora_inicio: hora('09:00'), hora_fim: hora('10:00')
     })) });
-    const banco = simularBanco(t, { oficinas: [turma], matriculas: [inscricao({ turma })], agora: '2026-11-03T12:00:00.000Z' });
+    const banco = simularBanco(t, { oficinas: [turma], matriculas: [inscricao({ turma })], agora: '2026-11-03T11:00:00.000Z' });
     function substituir(objeto, metodo, funcao) {
         const original = objeto[metodo];
         t.after(() => { objeto[metodo] = original; });
@@ -507,7 +512,7 @@ test('cancelar antes de criar atendimento libera apenas o período posterior', a
     simularBanco(t, { matriculas: [inscricao()] });
     const resultados = await Promise.all([
         cancelarOficinaService(cancelamento),
-        agendarAtendimentoService({ aluno_id: 1, profissional_id: 2, modalidade: 'Fisioterapia',
+        agendarAtendimentoService({ aluno_id: 1, profissional_id: 2, modalidade_id: 1,
             tipo_recorrencia: 'EVENTUAL', data_inicio: '2026-11-02', hora_inicio: '09:30', duracao_minutos: 60 })
     ]);
     assert.equal(resultados[0].matricula.status, 'INATIVO');

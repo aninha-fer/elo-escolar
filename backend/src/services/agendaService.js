@@ -1,4 +1,7 @@
+const { diaLetivo, contemData, fimLetivo } = require('./calendarioLetivo');
 const prisma = require('../prismaClient');
+const { horariosNaData } = require('./horarioVigencia');
+const { selectVinculosProfissionais, profissionaisDaTurma } = require('./turmaProfissionalService');
 
 const DIA_MS = 86400000;
 
@@ -28,20 +31,20 @@ async function obterAgendaAlunoService(aluno_id, dataReferencia) {
   const diaAnterior = new Date(inicioSemana.getTime() - DIA_MS);
 
   const aluno = await prisma.aluno.findUnique({ where: { id: aluno_id } });
-  if (!aluno) {
+  if (!aluno || aluno.deleted_at) {
     const erro = new Error('Aluno não encontrado.');
     erro.status = 404;
     throw erro;
   }
 
-  const [matriculas, sessoes] = await Promise.all([
+  const [matriculas, sessoes, calendarios] = await Promise.all([
     prisma.matricula_turma.findMany({
       where: {
-        aluno_id, turma: { status: 'ATIVO' },
+        aluno_id,
         OR: [
-          { status: 'ATIVO' },
-          ...(aluno.status === 'RASCUNHO' ? [{ status: 'PROVISORIO' }] : []),
-          { status: 'INATIVO', data_fim: { not: null }, turma: { tipo: 'OFICINA' } }
+          { status: 'ATIVO', turma: { status: 'ATIVO', deleted_at: null } },
+          ...(aluno.status === 'RASCUNHO' ? [{ status: 'PROVISORIO', data_fim: null, turma: { status: 'ATIVO', deleted_at: null } }] : []),
+          { status: 'INATIVO', data_fim: { not: null } }
         ],
         AND: [
           { OR: [{ data_inicio: null }, { data_inicio: { lt: fimSemana } }] },
@@ -49,22 +52,28 @@ async function obterAgendaAlunoService(aluno_id, dataReferencia) {
         ]
       },
       include: {
-        turma: { include: { horarios: true, ambiente: true, profissional: { include: { pessoa: true } } } }
+        turma: { include: { ano_letivo: true, horarios: true, ambiente: true, profissionais: selectVinculosProfissionais } }
       }
     }),
     prisma.atendimento_sessao.findMany({
       where: {
         status: aluno.status === 'RASCUNHO' ? { in: ['ATIVO', 'PROVISORIO'] } : 'ATIVO',
-        atendimento_clinico: { aluno_id, status: aluno.status === 'RASCUNHO' ? { in: ['ATIVO', 'PROVISORIO'] } : 'ATIVO' },
+        data_cancelamento: null,
+        atendimento_clinico: { aluno_id, OR: [
+          { status: 'ATIVO' },
+          ...(aluno.status === 'RASCUNHO' ? [{ status: 'PROVISORIO', data_cancelamento: null }] : []),
+          { status: 'INATIVO', data_cancelamento: { not: null } }
+        ] },
         // Sessões anteriores podem atravessar o início da semana; o intervalo é filtrado abaixo.
         data_sessao: { lt: fimSemana }
       },
-      include: { atendimento_clinico: { include: { profissional: { include: { pessoa: true } } } } }
-    })
+      include: { profissional: { select: { pessoa: { select: { nome: true } } } }, atendimento_clinico: { include: { modalidade_cadastrada: { select: { nome: true } }, profissional: { include: { pessoa: true } } } } }
+    }),
+    prisma.ano_letivo.findMany({ where: { data_inicio: { lt: fimSemana }, data_fim: { gte: diaAnterior } } })
   ]);
 
   const eventos = [];
-  function adicionarEvento(evento, inicio, fim) {
+  function adicionarEvento(evento, inicio, fim, vinculosProfissionais) {
     // Segmentos por dia permitem exibir eventos que atravessam meia-noite e limites da semana.
     let cursor = Math.max(inicio, inicioSemana.getTime());
     const limite = Math.min(fim, fimSemana.getTime());
@@ -76,6 +85,7 @@ async function obterAgendaAlunoService(aluno_id, dataReferencia) {
       const data = dia.toISOString().slice(0, 10);
       eventos.push({
         ...evento,
+        ...(vinculosProfissionais ? { profissional: profissionaisDaTurma(vinculosProfissionais, dia).map((p) => p.pessoa.nome).join(', ') || 'Não definido' } : {}),
         id: `${evento.id}-${data}`,
         data,
         dia_semana: dia.getUTCDay() || 7,
@@ -91,11 +101,16 @@ async function obterAgendaAlunoService(aluno_id, dataReferencia) {
     for (let dia = new Date(diaAnterior); dia < fimSemana; dia.setUTCDate(dia.getUTCDate() + 1)) {
       if ((matricula.data_inicio && dia < matricula.data_inicio) ||
           (matricula.data_fim && dia > matricula.data_fim)) continue;
-      for (const horario of turma.horarios) {
+      if (turma.tipo === 'REGULAR'
+        ? !contemData(turma.ano_letivo, dia) || !aluno.dias_frequencia.includes(dia.getUTCDay() || 7)
+        : !diaLetivo(calendarios, dia)) continue;
+      for (const horario of horariosNaData(turma.horarios, dia)) {
         if (horario.dia_semana !== (dia.getUTCDay() || 7)) continue;
         const inicio = obterInicio(dia, horario.hora_inicio);
         let fim = obterInicio(dia, horario.hora_fim);
         if (fim < inicio) fim += DIA_MS;
+        if (turma.tipo === 'REGULAR') fim = Math.min(fim, +turma.ano_letivo.data_fim + DIA_MS);
+        else fim = fimLetivo(calendarios, dia, fim);
         if (matricula.data_fim) fim = Math.min(fim, matricula.data_fim.getTime() + DIA_MS);
         adicionarEvento({
           id: `turma-${matricula.id}-${horario.id}-${dia.toISOString().slice(0, 10)}`,
@@ -103,8 +118,7 @@ async function obterAgendaAlunoService(aluno_id, dataReferencia) {
           titulo: turma.nome, tipo: turma.tipo,
           status: matricula.status,
           ambiente: turma.ambiente?.nome || 'Não definido',
-          profissional: turma.profissional?.pessoa?.nome || 'Não definido'
-        }, inicio, fim);
+        }, inicio, fim, turma.profissionais);
       }
     }
   }
@@ -116,9 +130,9 @@ async function obterAgendaAlunoService(aluno_id, dataReferencia) {
     adicionarEvento({
       id: `atendimento-${sessao.id}`,
       sessao_id: sessao.id, atendimento_id: sessao.atendimento_clinico_id,
-      titulo: atendimento.modalidade, modalidade: atendimento.modalidade, tipo: 'ATENDIMENTO',
+      titulo: atendimento.modalidade_cadastrada.nome, modalidade: atendimento.modalidade_cadastrada.nome, tipo: 'ATENDIMENTO',
       status: sessao.status,
-      ambiente: null, profissional: atendimento.profissional?.pessoa?.nome || 'Não definido'
+      ambiente: null, profissional: sessao.profissional?.pessoa?.nome || atendimento.profissional?.pessoa?.nome || 'Não definido'
     }, inicio, fim);
   }
 

@@ -1,5 +1,11 @@
+const { bloquearCalendarios, diaLetivo, fimLetivo } = require('./calendarioLetivo');
 const prisma = require('../prismaClient');
 const { obterStatusVinculo } = require('./matriculaService');
+
+const { agoraInstituicao, recorrenciaVencida } = require('./encerramentoAtividade');
+const { criarAtendimentoDTO, editarAtendimentoDTO } = require('../dtos/atendimentoDTO');
+const { bloquearProfissionalAtivo } = require('./profissionalService');
+const { validarModalidade, comNomeModalidade } = require('./modalidadeService');
 
 const DIAS_DA_SEMANA = new Set([1, 2, 3, 4, 5, 6, 7]);
 
@@ -151,15 +157,15 @@ function formatarIntervalo(inicio, fim) {
   };
 }
 
-async function validarDisponibilidade(tx, { aluno_id, datasSessoes, hora_inicio, duracao_minutos }) {
+async function validarDisponibilidade(tx, { aluno_id, datasSessoes, hora_inicio, duracao_minutos, ignorarSessoes = [] }) {
   // O bloqueio por aluno serializa criações concorrentes antes de consultar a agenda.
   await tx.$queryRaw`SELECT "id" FROM "aluno" WHERE "id" = ${aluno_id} FOR UPDATE`;
 
   const aluno = await tx.aluno.findUnique({
     where: { id: aluno_id },
-    select: { dias_frequencia: true, status: true }
+    select: { dias_frequencia: true, status: true, deleted_at: true }
   });
-  if (!aluno) {
+  if (!aluno || aluno.deleted_at) {
     const erro = new Error('Aluno não encontrado.');
     erro.statusCode = 404;
     throw erro;
@@ -177,14 +183,16 @@ async function validarDisponibilidade(tx, { aluno_id, datasSessoes, hora_inicio,
   const sessoes = await tx.atendimento_sessao.findMany({
     where: {
       status,
-      atendimento_clinico: { aluno_id, status },
+      data_cancelamento: null,
+      ...(ignorarSessoes.length ? { id: { notIn: ignorarSessoes } } : {}),
+      atendimento_clinico: { aluno_id, status, data_cancelamento: null },
       // Sem limite inferior: uma sessão iniciada antes pode avançar para o período solicitado.
       data_sessao: { lte: obterDia(ultimoFim - 1) }
     },
     select: {
       id: true, atendimento_clinico_id: true, data_sessao: true,
       hora_inicio: true, duracao_minutos: true,
-      atendimento_clinico: { select: { modalidade: true } }
+      atendimento_clinico: { select: { modalidade_cadastrada: { select: { nome: true } } } }
     }
   });
   const compromissos = sessoes.map((sessao) => {
@@ -192,11 +200,12 @@ async function validarDisponibilidade(tx, { aluno_id, datasSessoes, hora_inicio,
     return { sessao, inicio, fim: inicio + sessao.duracao_minutos * 60000 };
   }).filter(({ inicio, fim }) => inicio < ultimoFim && fim > primeiroInicio);
 
+  const calendarios = await tx.ano_letivo.findMany();
   const matriculas = await tx.matricula_turma.findMany({
     where: {
       aluno_id,
       OR: [{ status: 'ATIVO' }, { status: 'INATIVO', data_fim: { not: null } },
-        ...(statusVinculo === 'PROVISORIO' ? [{ status: 'PROVISORIO' }] : [])],
+        ...(statusVinculo === 'PROVISORIO' ? [{ status: 'PROVISORIO', data_fim: null }] : [])],
       turma: { tipo: 'OFICINA', status: 'ATIVO' },
       AND: [
         { OR: [{ data_inicio: null }, { data_inicio: { lte: obterDia(ultimoFim - 1) } }] },
@@ -206,6 +215,9 @@ async function validarDisponibilidade(tx, { aluno_id, datasSessoes, hora_inicio,
     include: { turma: { include: { horarios: true } } }
   });
   const conflitos = [];
+  for (let i = 1; i < intervalos.length; i++) {
+    if (intervalos[i - 1].fim > intervalos[i].inicio) conflitos.push({ codigo: 'CHOQUE_SESSOES_RECORRENCIA', mensagem: 'As sessões da recorrência se sobrepõem entre si.' });
+  }
 
   for (const { inicio, fim } of intervalos) {
     const solicitado = formatarIntervalo(inicio, fim);
@@ -217,7 +229,7 @@ async function validarDisponibilidade(tx, { aluno_id, datasSessoes, hora_inicio,
           detalhes: {
             sessao_id: compromisso.sessao.id,
             atendimento_id: compromisso.sessao.atendimento_clinico_id,
-            modalidade: compromisso.sessao.atendimento_clinico.modalidade,
+            modalidade: compromisso.sessao.atendimento_clinico.modalidade_cadastrada.nome,
             ...formatarIntervalo(compromisso.inicio, compromisso.fim)
           }
         });
@@ -236,6 +248,7 @@ async function validarDisponibilidade(tx, { aluno_id, datasSessoes, hora_inicio,
     }
 
     for (let dia = obterDia(inicio - 86400000); dia.getTime() < fim; dia.setUTCDate(dia.getUTCDate() + 1)) {
+      if (!diaLetivo(calendarios, dia)) continue;
       for (const matricula of matriculas) {
         if ((matricula.data_inicio && dia < matricula.data_inicio) ||
             (matricula.data_fim && dia > matricula.data_fim)) continue;
@@ -245,6 +258,7 @@ async function validarDisponibilidade(tx, { aluno_id, datasSessoes, hora_inicio,
           const inicioOficina = obterInicioSessao(dia, horario.hora_inicio);
           let fimOficina = obterInicioSessao(dia, horario.hora_fim);
           if (fimOficina < inicioOficina) fimOficina += 86400000;
+          fimOficina = fimLetivo(calendarios, dia, fimOficina);
           if (matricula.data_fim) fimOficina = Math.min(fimOficina, matricula.data_fim.getTime() + 86400000);
           if (inicio < fimOficina && fim > inicioOficina) {
             conflitos.push({
@@ -276,7 +290,7 @@ async function agendarAtendimentoService(dadosAtendimento) {
   const {
     profissional_id,
     aluno_id,
-    modalidade,
+    modalidade_id,
     tipo_recorrencia,
     data_inicio,
     hora_inicio,
@@ -292,7 +306,7 @@ async function agendarAtendimentoService(dadosAtendimento) {
   if (!Number.isInteger(profissional_id) || profissional_id < 1) {
     throw criarErroValidacao('Profissional não identificado.');
   }
-  if (typeof modalidade !== 'string' || !modalidade.trim()) {
+  if (!Number.isInteger(modalidade_id) || modalidade_id < 1) {
     throw criarErroValidacao('Modalidade não identificada.');
   }
   if (!['EVENTUAL', 'SEMANAL', 'MENSAL'].includes(tipo_recorrencia)) {
@@ -315,16 +329,19 @@ async function agendarAtendimentoService(dadosAtendimento) {
   });
 
   return prisma.$transaction(async (tx) => {
+    await bloquearCalendarios(tx);
     const statusVinculo = await validarDisponibilidade(tx, {
       aluno_id, datasSessoes, hora_inicio: horaInicioConvertida, duracao_minutos
     });
+    await validarModalidade(tx, modalidade_id);
+    await bloquearProfissionalAtivo(tx, profissional_id);
 
     validarInicioNaoPassado(data_inicio, hora_inicio);
     const atendimento = await tx.atendimento_clinico.create({
       data: {
         aluno_id,
         profissional_id,
-        modalidade: modalidade.trim(),
+        modalidade_id,
         tipo_recorrencia,
         data_inicio: dataInicioConvertida,
         hora_inicio: horaInicioConvertida,
@@ -339,6 +356,7 @@ async function agendarAtendimentoService(dadosAtendimento) {
     await tx.atendimento_sessao.createMany({
       data: datasSessoes.map((data_sessao) => ({
         atendimento_clinico_id: atendimento.id,
+        profissional_id,
         data_sessao,
         hora_inicio: horaInicioConvertida,
         duracao_minutos,
@@ -346,10 +364,10 @@ async function agendarAtendimentoService(dadosAtendimento) {
       }))
     });
 
-    return tx.atendimento_clinico.findUnique({
+    return comNomeModalidade(await tx.atendimento_clinico.findUnique({
       where: { id: atendimento.id },
-      include: { sessoes: true }
-    });
+      include: { sessoes: true, modalidade_cadastrada: { select: { nome: true } } }
+    }));
   }, { isolationLevel: 'ReadCommitted' });
 }
 
@@ -357,7 +375,7 @@ async function removerAtendimentoProvisorioService({ aluno_id, atendimento_id })
   return prisma.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT "id" FROM "aluno" WHERE "id" = ${aluno_id} FOR UPDATE`;
     const atendimento = await tx.atendimento_clinico.findFirst({
-      where: { id: atendimento_id, aluno_id }, include: { aluno: { select: { status: true } } }
+      where: { id: atendimento_id, aluno_id, aluno: { deleted_at: null } }, include: { aluno: { select: { status: true } } }
     });
     if (!atendimento) {
       const erro = new Error('Atendimento não encontrado para este aluno.');
@@ -369,6 +387,7 @@ async function removerAtendimentoProvisorioService({ aluno_id, atendimento_id })
       erro.statusCode = 409;
       throw erro;
     }
+    if (atendimento.data_cancelamento) return { mensagem: 'Atendimento provisório já encerrado.' };
     const sessoesEfetivas = await tx.atendimento_sessao.count({
       where: { atendimento_clinico_id: atendimento_id, status: { not: 'PROVISORIO' } }
     });
@@ -377,11 +396,132 @@ async function removerAtendimentoProvisorioService({ aluno_id, atendimento_id })
       erro.statusCode = 409;
       throw erro;
     }
-    await tx.atendimento_sessao.deleteMany({ where: { atendimento_clinico_id: atendimento_id, status: 'PROVISORIO' } });
-    await tx.atendimento_clinico.delete({ where: { id: atendimento_id } });
-    return { mensagem: 'Atendimento provisório e suas sessões removidos do planejamento.' };
+    const completo = await tx.atendimento_clinico.findFirst({ where: { id: atendimento_id, aluno_id }, include: { sessoes: true } });
+    await cancelarAtendimentoNaTransacao(tx, completo, agoraInstituicao());
+    return { mensagem: 'Atendimento provisório encerrado. Os registros foram preservados.' };
+  }, { isolationLevel: 'ReadCommitted' });
+}
+
+function inicioSessao(sessao) {
+  return obterInicioSessao(sessao.data_sessao, sessao.hora_inicio);
+}
+
+function restricoesAtendimento(atendimento, agora) {
+  const sessoes = atendimento.sessoes.filter((s) => !s.data_cancelamento && s.status !== 'INATIVO');
+  const primeiroInicio = sessoes.length ? Math.min(...sessoes.map(inicioSessao)) : null;
+  const iniciou = primeiroInicio !== null && primeiroInicio <= agora.getTime();
+  return { possui_sessoes_iniciadas: iniciou,
+    inicio_primeira_sessao: primeiroInicio === null ? null : new Date(primeiroInicio).toISOString().slice(0, -1),
+    pode_editar: !atendimento.data_cancelamento && atendimento.status !== 'INATIVO' && !recorrenciaVencida(atendimento, agora)
+      && (atendimento.tipo_recorrencia !== 'EVENTUAL' || (!iniciou && obterInicioSessao(atendimento.data_inicio, atendimento.hora_inicio) > agora.getTime())) };
+}
+
+async function buscarAtendimento(tx, aluno_id, atendimento_id) {
+  const atendimento = await tx.atendimento_clinico.findFirst({ where: { id: atendimento_id, aluno_id, aluno: { deleted_at: null } },
+    include: { sessoes: true, modalidade_cadastrada: { select: { nome: true } }, profissional: { select: { id: true, pessoa: { select: { nome: true } } } } } });
+  if (!atendimento) throw Object.assign(new Error('Atendimento não encontrado para este aluno.'), { statusCode: 404 });
+  return atendimento;
+}
+
+function respostaAtendimento(atendimento, agora) {
+  const { sessoes, ...dados } = atendimento;
+  return { ...comNomeModalidade(dados), ...restricoesAtendimento(atendimento, agora) };
+}
+
+async function obterAtendimentoService({ aluno_id, atendimento_id }) {
+  return respostaAtendimento(await buscarAtendimento(prisma, aluno_id, atendimento_id), agoraInstituicao());
+}
+
+async function cancelarAtendimentoNaTransacao(tx, atendimento, agora) {
+  if (atendimento.data_cancelamento) return;
+  const hoje = obterDia(agora.getTime());
+  const futuras = atendimento.sessoes.filter((s) => !s.data_cancelamento && s.status !== 'INATIVO' && inicioSessao(s) > agora.getTime());
+  await tx.atendimento_sessao.updateMany({ where: { id: { in: futuras.map((s) => s.id) }, data_cancelamento: null },
+    data: { data_cancelamento: hoje, ...(atendimento.status === 'PROVISORIO' ? {} : { status: 'INATIVO' }) } });
+  await tx.atendimento_clinico.update({ where: { id: atendimento.id },
+    data: { data_cancelamento: hoje, ...(atendimento.status === 'PROVISORIO' ? {} : { status: 'INATIVO' }) } });
+}
+
+async function cancelarAtendimentoService({ aluno_id, atendimento_id }) {
+  return prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT "id" FROM "aluno" WHERE "id" = ${aluno_id} FOR UPDATE`;
+    const atendimento = await buscarAtendimento(tx, aluno_id, atendimento_id);
+    await cancelarAtendimentoNaTransacao(tx, atendimento, agoraInstituicao());
+    return { mensagem: 'Atendimento cancelado. As sessões já iniciadas foram preservadas.' };
+  }, { isolationLevel: 'ReadCommitted' });
+}
+
+async function editarAtendimentoService({ aluno_id, atendimento_id }, entrada) {
+  const dados = editarAtendimentoDTO.parse(entrada);
+  return prisma.$transaction(async (tx) => {
+    await bloquearCalendarios(tx);
+    await tx.$queryRaw`SELECT "id" FROM "aluno" WHERE "id" = ${aluno_id} FOR UPDATE`;
+    const referencia = await buscarAtendimento(tx, aluno_id, atendimento_id);
+    const instanteReferencia = agoraInstituicao();
+    const profissionais = [...new Set([referencia.profissional_id, dados.profissional_id,
+      ...referencia.sessoes.filter((s) => !s.data_cancelamento && inicioSessao(s) > instanteReferencia.getTime()).map((s) => s.profissional_id),
+    ].filter(Number.isInteger))].sort((a, b) => a - b);
+    for (const profissionalId of profissionais) await tx.$queryRaw`SELECT "id" FROM "funcionario" WHERE "id" = ${profissionalId} FOR UPDATE`;
+    const atual = await buscarAtendimento(tx, aluno_id, atendimento_id);
+    const agora = agoraInstituicao();
+    if (recorrenciaVencida(atual, agora)) throw Object.assign(new Error('Não é possível editar uma recorrência encerrada.'), { statusCode: 409 });
+    const restricoes = restricoesAtendimento(atual, agora);
+    if (!restricoes.pode_editar) throw Object.assign(new Error('Este atendimento já foi cancelado ou não permite edição após seu início.'), { statusCode: 409 });
+    const eventual = atual.tipo_recorrencia === 'EVENTUAL';
+    if (dados.tipo_recorrencia && eventual !== (dados.tipo_recorrencia === 'EVENTUAL')) {
+      throw criarErroValidacao('Não é permitido converter atendimento eventual em recorrente ou vice-versa.');
+    }
+    const base = { ...atual, data_inicio: atual.data_inicio.toISOString().slice(0, 10),
+      hora_inicio: atual.hora_inicio.toISOString().slice(11, 16), data_termino: atual.data_termino?.toISOString().slice(0, 10),
+      frequencia: atual.frequencia ?? undefined };
+    if (restricoes.possui_sessoes_iniciadas && ['data_inicio', 'modalidade_id', 'tipo_recorrencia'].some((c) => dados[c] !== undefined && dados[c] !== base[c])) {
+      throw Object.assign(new Error('Após o início de uma sessão, não é permitido alterar modalidade, data inicial ou tipo de recorrência.'), { statusCode: 409 });
+    }
+    if (dados.tipo_recorrencia && dados.tipo_recorrencia !== atual.tipo_recorrencia &&
+      (dados.frequencia === undefined || (dados.tipo_recorrencia === 'SEMANAL' && !dados.dias_semana?.length))) {
+      throw criarErroValidacao('Ao mudar o tipo de recorrência, informe novamente a frequência e os dias exigidos pelo novo tipo.');
+    }
+    const completos = criarAtendimentoDTO.parse({ ...base, ...dados });
+    await validarModalidade(tx, completos.modalidade_id);
+    const campos = Object.keys(dados).filter((campo) => JSON.stringify(campo === 'dias_semana' ? [...new Set(dados[campo])].sort() : completos[campo])
+      !== JSON.stringify(campo === 'dias_semana' ? [...new Set(base[campo])].sort() : base[campo]));
+    if (eventual && ['frequencia', 'dias_semana', 'data_termino'].some((c) => c in dados)) throw criarErroValidacao('Atendimentos eventuais não possuem configuração de recorrência.');
+    const aluno = await tx.aluno.findUnique({ where: { id: aluno_id } });
+    const status = obterStatusVinculo(aluno);
+    const futuras = atual.sessoes.filter((s) => !s.data_cancelamento && s.status !== 'INATIVO' && inicioSessao(s) > agora.getTime());
+    const mudouAgenda = campos.some((c) => ['data_inicio', 'hora_inicio', 'duracao_minutos', 'frequencia', 'dias_semana', 'data_termino', 'tipo_recorrencia'].includes(c));
+    const hora = converterHora(completos.hora_inicio);
+    const diasProtegidos = new Set(atual.sessoes.filter((s) => !s.data_cancelamento && s.status !== 'INATIVO' && inicioSessao(s) <= agora.getTime()).map((s) => s.data_sessao.getTime()));
+    const datas = mudouAgenda ? gerarDatasSessoes(completos).filter((d) => obterInicioSessao(d, hora) > agora.getTime() && !diasProtegidos.has(d.getTime())) : futuras.map((s) => s.data_sessao);
+    if (datas.length || campos.includes('profissional_id')) await bloquearProfissionalAtivo(tx, completos.profissional_id);
+    if (eventual || campos.includes('data_inicio')) validarInicioNaoPassado(completos.data_inicio, completos.hora_inicio);
+    if (mudouAgenda && !restricoes.possui_sessoes_iniciadas && !datas.length) throw criarErroValidacao('Não há sessões futuras na configuração informada.');
+    if (restricoes.possui_sessoes_iniciadas && completos.data_termino) {
+      const limite = converterData(completos.data_termino).getTime() + 86400000;
+      if (atual.sessoes.some((s) => !s.data_cancelamento && s.status !== 'INATIVO' && inicioSessao(s) <= agora.getTime() && inicioSessao(s) >= limite)) {
+        throw criarErroValidacao('A data de término não pode excluir sessões já iniciadas.');
+      }
+    }
+    if (mudouAgenda && datas.length) await validarDisponibilidade(tx, { aluno_id, datasSessoes: datas,
+      hora_inicio: hora, duracao_minutos: completos.duracao_minutos, ignorarSessoes: futuras.map((s) => s.id) });
+    const usados = new Set();
+    for (const data_sessao of datas) {
+      const existente = futuras.find((s) => !usados.has(s.id) && s.data_sessao.getTime() === data_sessao.getTime());
+      const valores = { data_sessao, hora_inicio: hora, duracao_minutos: completos.duracao_minutos, profissional_id: completos.profissional_id, status };
+      if (existente) { usados.add(existente.id); await tx.atendimento_sessao.update({ where: { id: existente.id }, data: valores }); }
+      else await tx.atendimento_sessao.create({ data: { ...valores, atendimento_clinico_id: atendimento_id } });
+    }
+    await tx.atendimento_sessao.updateMany({ where: { id: { in: futuras.filter((s) => !usados.has(s.id)).map((s) => s.id) }, data_cancelamento: null },
+      data: { data_cancelamento: obterDia(agora.getTime()), ...(status === 'PROVISORIO' ? {} : { status: 'INATIVO' }) } });
+    await tx.atendimento_clinico.update({ where: { id: atendimento_id }, data: {
+      profissional_id: completos.profissional_id, modalidade_id: completos.modalidade_id, tipo_recorrencia: completos.tipo_recorrencia,
+      data_inicio: converterData(completos.data_inicio), hora_inicio: hora, duracao_minutos: completos.duracao_minutos,
+      frequencia: eventual ? null : completos.frequencia, dias_semana: completos.tipo_recorrencia === 'SEMANAL' ? [...new Set(completos.dias_semana)].sort((a,b) => a-b) : [],
+      data_termino: eventual ? null : converterData(completos.data_termino), status
+    } });
+    return respostaAtendimento(await buscarAtendimento(tx, aluno_id, atendimento_id), agora);
   }, { isolationLevel: 'ReadCommitted' });
 }
 
 module.exports = { agendarAtendimentoService, gerarDatasSessoes, obterDatasRecorrentes,
-  removerAtendimentoProvisorioService };
+  removerAtendimentoProvisorioService, obterAtendimentoService, editarAtendimentoService, cancelarAtendimentoService };

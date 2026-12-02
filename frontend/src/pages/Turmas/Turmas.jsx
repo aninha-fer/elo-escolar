@@ -1,4 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useToast } from '../../contexts/ToastContext';
+import { useRef, useState } from 'react';
+import { useListagemInfinita } from '../../hooks/useListagemInfinita';
+import { CarregarMais } from '../../components/CarregarMais';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Button } from '../../components/Button';
 import { Input } from '../../components/Input';
 import { useAuth } from '../../contexts/AuthContext';
@@ -7,50 +11,41 @@ import { turmasService } from '../../services/turmasService';
 import { TurmaItem } from './TurmaItem';
 import { normalizarProfissionais } from '../../utils/formatters';
 import { FormularioTurma } from './FormularioTurma';
-
-function normalizarTexto(valor = '') {
-    return valor.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase('pt-BR').trim();
-}
+import { ModalConfirmacao } from '../../components/ModalConfirmacao';
+import { FiltroEstado } from '../../components/FiltroEstado';
+import { CarregamentoCentralizado } from '../../components/CarregamentoCentralizado';
 
 export function Turmas() {
-    const [tipoTurma, setTipoTurma] = useState('REGULAR');
-    const [resultado, setResultado] = useState({ tipo: 'REGULAR', tentativa: 0, status: 'carregando', turmas: [] });
+    const { notificar } = useToast();
+    const navigate = useNavigate();
+    const [searchParams, setSearchParams] = useSearchParams();
+    const tipoTurma = searchParams.get('tipo') === 'OFICINA' ? 'OFICINA' : 'REGULAR';
     const [tentativa, setTentativa] = useState(0);
     const [termoBusca, setTermoBusca] = useState('');
-    const [aviso, setAviso] = useState('');
     const { usuario } = useAuth();
     const podeEditar = usuario?.role === 'admin';
     const [modalAberto, setModalAberto] = useState(false);
+    const [operacao, setOperacao] = useState(null);
+    const [alterandoStatus, setAlterandoStatus] = useState(false);
+    const [consultandoVinculos, setConsultandoVinculos] = useState(false);
+    const envioStatusEmAndamento = useRef(false);
 
-
-    useEffect(() => {
-        const controller = new AbortController();
-        async function carregarTurmas() {
-            try {
-                const dados = tipoTurma === 'REGULAR'
-                    ? await turmasService.listarRegularesDisponiveis(controller.signal)
-                    : await turmasService.listarOficinasDisponiveis(controller.signal);
-                if (!controller.signal.aborted) {
-                    setResultado({ tipo: tipoTurma, tentativa, status: 'sucesso', turmas: dados.map((turma) => ({ ...turma, profissionais: normalizarProfissionais(turma) })) });
-                }
-            } catch (error) {
-                if (!controller.signal.aborted) {
-                    setResultado({ tipo: tipoTurma, tentativa, status: 'erro', turmas: [], erro: error.response?.data?.erro || 'Não foi possível carregar as turmas. Tente novamente.' });
-                }
-            }
-        }
-        carregarTurmas();
-        return () => controller.abort();
-    }, [tipoTurma, tentativa]);
-
-    const carregando = resultado.tipo !== tipoTurma || resultado.tentativa !== tentativa || resultado.status === 'carregando';
-    const erro = !carregando && resultado.status === 'erro' ? resultado.erro : '';
-    const busca = normalizarTexto(termoBusca);
-    const filtrados = resultado.turmas.filter((turma) => normalizarTexto(turma.nome).includes(busca));
+    const [statusSelecionado, setStatusSelecionado] = useState('ATIVO');
+    const listagem = useListagemInfinita(turmasService.listarPaginadas, { tipo: tipoTurma, busca: termoBusca, status: statusSelecionado }, tentativa);
+    const contagemStatus = listagem.contagensStatus ?? { TODOS: 0, ATIVO: 0, INATIVO: 0 };
+    const { carregando, erro } = listagem;
+    const filtrados = listagem.itens;
 
     function trocarTipo(tipo) {
         setTipoTurma(tipo);
-        setAviso('');
+    }
+
+    function setTipoTurma(tipo) {
+        setSearchParams((atuais) => {
+            const novos = new URLSearchParams(atuais);
+            novos.set('tipo', tipo);
+            return novos;
+        });
     }
 
     function tentarNovamente() {
@@ -62,15 +57,89 @@ export function Turmas() {
         setTentativa((atual) => atual + 1);
         setTermoBusca('');
         setModalAberto(false);
-        setAviso(turma.tipo === 'REGULAR' ? 'Turma cadastrada com sucesso.' : 'Oficina cadastrada com sucesso.');
+        notificar(turma.tipo === 'REGULAR' ? 'Turma cadastrada com sucesso.' : 'Oficina cadastrada com sucesso.', 'sucesso');
+    }
+
+    async function abrirOperacao(tipo, turma) {
+        if (envioStatusEmAndamento.current) return;
+        setOperacao({ tipo, turma });
+        if (tipo === 'editar' || tipo === 'nova-a-partir' || (tipo === 'status' && turma.status === 'INATIVO')) return;
+        envioStatusEmAndamento.current = true;
+        setConsultandoVinculos(true);
+        setAlterandoStatus(true);
+        try {
+            const atual = await turmasService.buscarPorId(turma.id);
+            setOperacao({ tipo, turma: { ...turma, ...atual }, confirmacao: atual.confirmacao_cancelamentos });
+        } catch (error) {
+            notificar(error.response?.data?.erro || 'Não foi possível consultar as matrículas. Feche e tente novamente.');
+        } finally {
+            envioStatusEmAndamento.current = false;
+            setConsultandoVinculos(false);
+            setAlterandoStatus(false);
+        }
+    }
+
+    function turmaAtualizada(turma, mensagem) {
+        setTipoTurma(turma.tipo);
+        setOperacao(null);
+        setTentativa((atual) => atual + 1);
+        notificar(mensagem, 'sucesso');
+    }
+
+    function fecharConfirmacao() {
+        if (!envioStatusEmAndamento.current) setOperacao(null);
+    }
+
+    async function confirmarStatus() {
+        if (envioStatusEmAndamento.current || operacao?.tipo !== 'status') return;
+        const ativando = operacao.turma.status === 'INATIVO';
+        envioStatusEmAndamento.current = true;
+        setAlterandoStatus(true);
+        try {
+            const atualizada = await turmasService.editar(operacao.turma.id, {
+                status: ativando ? 'ATIVO' : 'INATIVO',
+                ...(!ativando ? { confirmar_cancelamentos: operacao.confirmacao } : {})
+            });
+            turmaAtualizada(atualizada, ativando ? 'Turma ativada com sucesso.' : 'Turma inativada com sucesso.');
+        } catch (error) {
+            atualizarConfirmacao(error);
+            notificar(error.response?.data?.erro || 'Não foi possível alterar o status da turma. Tente novamente.');
+        } finally {
+            envioStatusEmAndamento.current = false;
+            setAlterandoStatus(false);
+        }
+    }
+
+    function atualizarConfirmacao(error) {
+        const dados = error.response?.data;
+        if (dados?.confirmacao) setOperacao((atual) => ({
+            ...atual, confirmacao: dados.confirmacao,
+            turma: { ...atual.turma, matriculas_ativas: dados.matriculas_ativas }
+        }));
+    }
+
+    async function confirmarExclusao() {
+        if (envioStatusEmAndamento.current || operacao?.tipo !== 'excluir' || !operacao.confirmacao) return;
+        envioStatusEmAndamento.current = true;
+        setAlterandoStatus(true);
+        try {
+            await turmasService.excluir(operacao.turma.id, { confirmar_cancelamentos: operacao.confirmacao });
+            turmaAtualizada(operacao.turma, 'Turma excluída com sucesso.');
+        } catch (error) {
+            atualizarConfirmacao(error);
+            notificar(error.response?.data?.erro || 'Não foi possível excluir a turma. Tente novamente.');
+        } finally {
+            envioStatusEmAndamento.current = false;
+            setAlterandoStatus(false);
+        }
     }
 
     return (
-        <section className="flex min-w-0 flex-col gap-lg" aria-labelledby="turmas-titulo">
+        <section className="flex min-h-full min-w-0 flex-col gap-lg" aria-labelledby="turmas-titulo">
             <h1 id="turmas-titulo" className="text-xl font-bold text-text-main">Turmas</h1>
             <div>
                 <div className="flex w-full flex-col gap-sm sm:flex-row sm:items-stretch">
-                    <Input placeholder="Pesquisar por nome..." aria-label="Pesquisar por nome"
+                    <Input data-testid="turmas-busca" placeholder="Pesquisar por nome..." aria-label="Pesquisar por nome"
                         value={termoBusca} onChange={(event) => setTermoBusca(event.target.value)}
                         icon={
                             <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 14 14" fill="none">
@@ -78,21 +147,49 @@ export function Turmas() {
                                 <path d="M11.9105 12.0981L9.44336 9.63091" stroke="currentColor" strokeWidth="1.13433" strokeLinecap="round" strokeLinejoin="round" />
                             </svg>
                         } />
-                    {podeEditar && <Button type="button"
-                        onClick={() => { setAviso(''); setModalAberto(true); }}>
+                    {podeEditar && <Button data-testid="turmas-nova" type="button"
+                        onClick={() => { setModalAberto(true); }}>
                         <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 14 14" fill="none">
                             <path d="M6.99365 2.914V11.0732M2.91406 6.99361H11.0733" stroke="currentColor" strokeWidth="1.457" strokeLinecap="round" strokeLinejoin="round" />
                         </svg>
                         {tipoTurma === 'REGULAR' ? 'Nova Turma' : 'Nova Oficina'}
                     </Button>}
                 </div>
-                <AlternadorTipoTurma value={tipoTurma} onChange={trocarTipo} />
+                <div className="flex w-full h-13 flex-col gap-sm sm:flex-row sm:items-stretch">
+                    <AlternadorTipoTurma value={tipoTurma} onChange={trocarTipo} />
+                    <FiltroEstado data-testid="turmas-filtro-ativo"
+                        count={contagemStatus.ATIVO}
+                        tipo="ATIVO"
+                        isSelecionado={statusSelecionado === 'ATIVO'}
+                        aria-pressed={statusSelecionado === 'ATIVO'}
+                        onClick={() => setStatusSelecionado('ATIVO')}
+                    >
+                        Ativas
+                    </FiltroEstado>
+                    <FiltroEstado data-testid="turmas-filtro-inativo"
+                        count={contagemStatus.INATIVO}
+                        tipo="INATIVO"
+                        isSelecionado={statusSelecionado === 'INATIVO'}
+                        aria-pressed={statusSelecionado === 'INATIVO'}
+                        onClick={() => setStatusSelecionado('INATIVO')}
+                    >
+                        Inativas
+                    </FiltroEstado>
+                    <FiltroEstado data-testid="turmas-filtro-todos"
+                        count={contagemStatus.TODOS}
+                        tipo="TODOS"
+                        isSelecionado={statusSelecionado === 'TODOS'}
+                        aria-pressed={statusSelecionado === 'TODOS'}
+                        onClick={() => setStatusSelecionado('TODOS')}
+                    >
+                        Todos
+                    </FiltroEstado>
+                </div>
             </div>
-            {aviso && <p role="status" className="rounded-sm bg-emerald-50 p-md text-sm text-emerald-700">{aviso}</p>}
-            {carregando ? <p role="status">Carregando {tipoTurma === 'REGULAR' ? 'turmas regulares' : 'oficinas'}...</p> : erro ? (
+            {carregando ? <CarregamentoCentralizado label={`Carregando ${tipoTurma === 'REGULAR' ? 'turmas regulares' : 'oficinas'}...`} /> : erro ? (
                 <div className="rounded-sm bg-red-50 p-md text-sm text-red-700">
                     <p role="alert">{erro}</p>
-                    <button type="button" onClick={tentarNovamente} className="mt-sm rounded-sm border border-danger px-sm py-xs font-semibold">Tentar novamente</button>
+                    <button data-testid="turmas-tentar-novamente" type="button" onClick={tentarNovamente} className="mt-sm rounded-sm border border-danger px-sm py-xs font-semibold">Tentar novamente</button>
                 </div>
             ) : filtrados.length === 0 ? (
                 <p role="status" className="rounded-md border border-slate-200 bg-bg-surface px-lg py-10 text-center text-sm text-slate-500">
@@ -100,11 +197,38 @@ export function Turmas() {
                 </p>
             ) : (
                 <ul aria-label={tipoTurma === 'REGULAR' ? 'Turmas regulares' : 'Oficinas'} className="flex min-w-0 flex-col gap-sm">
-                    {filtrados.map((turma) => <TurmaItem key={turma.id} turma={turma} profissionais={turma.profissionais} podeEditar={podeEditar}
-                        onSelecionar={(selecionada) => setAviso(`Os detalhes de ${selecionada.nome} ainda não estão disponíveis.`)} />)}
+                    {filtrados.map((turma) => <TurmaItem key={turma.id} turma={turma} profissionais={normalizarProfissionais(turma)} podeEditar={podeEditar}
+                        onEditar={(selecionada) => abrirOperacao('editar', selecionada)} onAlterarStatus={(selecionada) => abrirOperacao('status', selecionada)}
+                        onExcluir={(selecionada) => abrirOperacao('excluir', selecionada)}
+                        onCriarAPartir={(selecionada) => abrirOperacao('nova-a-partir', selecionada)}
+                        onSelecionar={(selecionada) => navigate(`/turmas/${selecionada.id}`)} />)}
                 </ul>
             )}
+            {!carregando && !erro && <CarregarMais testId="turmas-paginacao" listagem={listagem} />}
             {modalAberto && podeEditar && <FormularioTurma tipoInicial={tipoTurma} onClose={() => setModalAberto(false)} onCriado={turmaCriada} />}
+            {operacao?.tipo === 'nova-a-partir' && podeEditar && <FormularioTurma key={operacao.turma.id} turmaOrigem={operacao.turma}
+                onClose={() => setOperacao(null)} onCriado={(turma) => turmaAtualizada(turma, 'Nova turma criada com sucesso.')} />}
+            {operacao?.tipo === 'editar' && podeEditar && <FormularioTurma key={operacao.turma.id} turma={operacao.turma}
+                onClose={() => setOperacao(null)} onSalvo={(turma) => turmaAtualizada(turma, 'Turma atualizada com sucesso.')} />}
+            {operacao?.tipo === 'status' && podeEditar && <ModalConfirmacao testId="turma-alterar-status" isOpen onClose={fecharConfirmacao} showCancel
+                estado={operacao.turma.status === 'INATIVO' ? 'confirmacao' : 'atencao'}
+                title={operacao.turma.status === 'INATIVO' ? 'Ativar turma?' : 'Inativar turma?'}
+                description={<>
+                    Deseja {operacao.turma.status === 'INATIVO' ? 'ativar' : 'inativar'} a turma <strong>{operacao.turma.nome}</strong>?
+                    {operacao.turma.status !== 'INATIVO' && operacao.confirmacao && <> Essa turma possui {operacao.turma.matriculas_ativas} matrículas ativas que serão canceladas.</>}
+                </>}
+                confirmText={operacao.turma.status === 'INATIVO' ? 'Confirmar ativação' : 'Confirmar inativação'}
+                onConfirm={confirmarStatus} isConfirmLoading={alterandoStatus}
+                loadingText={consultandoVinculos ? 'Consultando matrículas da turma...' : 'Alterando status da turma...'}
+                isConfirmDisabled={operacao.turma.status !== 'INATIVO' && !operacao.confirmacao} />}
+            {operacao?.tipo === 'excluir' && podeEditar && <ModalConfirmacao testId="turma-excluir" isOpen onClose={fecharConfirmacao}
+                estado="atencao" showCancel title="Excluir turma?" confirmText="Confirmar exclusão"
+                description={<>
+                    Deseja excluir a turma <strong>{operacao.turma.nome}</strong>? Essa turma possui {operacao.turma.matriculas_ativas ?? operacao.turma.vagas_ocupadas ?? 0} matrículas ativas que serão canceladas. Essa ação não pode ser desfeita.
+                    {operacao.confirmacao?.matriculas.length > (operacao.turma.matriculas_ativas ?? 0) && <span className="mt-sm block">Os vínculos provisórios também serão encerrados.</span>}
+                </>}
+                onConfirm={confirmarExclusao} isConfirmLoading={alterandoStatus} isConfirmDisabled={!operacao.confirmacao}
+                loadingText={consultandoVinculos ? 'Consultando matrículas da turma...' : 'Excluindo turma...'} />}
         </section>
     );
 }

@@ -1,7 +1,10 @@
+import { BotaoAcoes } from '../../components/BotaoAcoes';
 import { useNavigate } from 'react-router-dom';
 import { formatarFrequencia, formatarStatus, formatarTurno } from '../../utils/formatters';
+import EditIcon from '../../components/icons/EditIcon';
+import { TrashIcon } from '../../components/icons/TrashIcon';
 
-export function TabelaAlunos({ alunos = [], onAcao }) {
+export function TabelaAlunos({ alunos = [], onAcao, onAlterarStatus, onExcluir, alterandoStatus = false, carregandoEdicaoId = null, semBorda = false, podeEditar = false }) {
     const navigate = useNavigate();
 
     const estilosStatus = {
@@ -25,15 +28,16 @@ export function TabelaAlunos({ alunos = [], onAcao }) {
             (matricula) => matricula.status === 'ATIVO',
         );
 
-        return aluno.turma?.nome
+        const nome = aluno.turma?.nome
             ?? aluno.turma_regular?.nome
             ?? matriculaAtiva?.turma?.nome
             ?? aluno.turma_nome
             ?? '—';
+        return aluno.turma_regular?.status === 'INATIVO' ? `${nome} — Inativa` : nome;
     }
 
     return (
-        <div className="w-full overflow-x-auto rounded-md border border-slate-200 bg-bg-surface shadow-sm">
+        <div className={`w-full overflow-x-auto bg-bg-surface ${semBorda ? '' : 'rounded-md border border-slate-200 shadow-sm'}`}>
             <table className="w-max min-w-full table-auto border-collapse text-left">
                 <thead className="bg-bg-main text-xs font-semibold uppercase tracking-wider text-slate-500">
                     <tr>
@@ -41,13 +45,13 @@ export function TabelaAlunos({ alunos = [], onAcao }) {
                         <th scope="col" className="px-6 py-4">Turma</th>
                         <th scope="col" className="px-6 py-4">Período / Frequência</th>
                         <th scope="col" className="px-6 py-4">Status</th>
-                        <th scope="col" className="px-6 py-4 text-right">Ações</th>
+                        {podeEditar && <th scope="col" className="px-6 py-4 text-right">Ações</th>}
                     </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200">
                     {alunos.length === 0 ? (
                         <tr>
-                            <td colSpan={5} className="px-6 py-10 text-center text-sm text-slate-500">
+                            <td colSpan={podeEditar ? 5 : 4} className="px-6 py-10 text-center text-sm text-slate-500">
                                 Nenhum aluno encontrado.
                             </td>
                         </tr>
@@ -61,7 +65,7 @@ export function TabelaAlunos({ alunos = [], onAcao }) {
                         const status = aluno.status ?? 'RASCUNHO';
 
                         return (
-                            <tr
+                            <tr data-testid={`aluno-${aluno.id}-abrir`}
                                 key={aluno.id ?? `${nome}-${index}`}
                                 tabIndex={aluno.id == null ? undefined : 0}
                                 aria-label={aluno.id == null ? undefined : `Abrir detalhes de ${nome}`}
@@ -107,24 +111,18 @@ export function TabelaAlunos({ alunos = [], onAcao }) {
                                         {formatarStatus(status)}
                                     </span>
                                 </td>
-                                <td className="px-6 py-4 text-right">
-                                    <button
-                                        type="button"
-                                        aria-label={`Ações para ${nome}`}
-                                        onClick={(event) => {
-                                            event.stopPropagation();
-                                            onAcao?.(aluno);
-                                        }}
-                                        onKeyDown={(event) => event.stopPropagation()}
-                                        className="inline-flex size-11 items-center justify-center rounded-lg border-2 border-slate-200 text-slate-500 transition-colors hover:bg-bg-main focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2"
-                                    >
-                                        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="currentColor">
-                                            <circle cx="3" cy="9" r="1.5" />
-                                            <circle cx="9" cy="9" r="1.5" />
-                                            <circle cx="15" cy="9" r="1.5" />
-                                        </svg>
-                                    </button>
-                                </td>
+                                {podeEditar && <td className="px-6 py-4 text-right">
+                                    {(onAcao || onAlterarStatus || onExcluir) && <div className="inline-flex" onClick={(event) => event.stopPropagation()} onKeyDown={(event) => event.stopPropagation()}>
+                                        <BotaoAcoes testId={`aluno-${aluno.id}-acoes`} label={`Ações para ${nome}`} disabled={alterandoStatus}
+                                            loading={carregandoEdicaoId === aluno.id} loadingLabel={`Carregando ${nome} para edição...`} options={[
+                                            { id: 'editar', label: 'Editar', disabled: !onAcao, onClick: () => onAcao?.(aluno), icon: <EditIcon /> },
+                                            { id: 'status', label: status === 'INATIVO' ? 'Ativar aluno' : 'Inativar aluno',
+                                                disabled: !onAlterarStatus, onClick: () => onAlterarStatus?.(aluno) },
+                                            { id: 'excluir', label: 'Excluir', textColor: '#DC2626', icon: <TrashIcon />,
+                                                disabled: !onExcluir, onClick: () => onExcluir?.(aluno) },
+                                        ]} />
+                                    </div>}
+                                </td>}
                             </tr>
                         );
                     })}

@@ -4,6 +4,10 @@ export function formatarDataBR(dataIso) {
     return `${dia}/${mes}/${ano}`;
 }
 
+export function obterIniciais(nome = '') {
+    return nome.trim().split(/\s+/).filter(Boolean).slice(0, 2).map((parte) => parte[0]).join('').toLocaleUpperCase('pt-BR') || '?';
+}
+
 export function formatarDataHoraInstituicao(data = new Date()) {
     const partes = new Intl.DateTimeFormat('en-US', {
         timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit',
@@ -43,7 +47,8 @@ const diasDaSemana = {
 };
 
 export function formatarFrequencia(dias = []) {
-    return dias
+    return [...dias]
+        .sort((a, b) => a - b)
         .map((dia) => diasDaSemana[dia] ?? dia)
         .join(', ');
 }
@@ -67,6 +72,16 @@ export function formatarSimNao(valor) {
 export function formatarAutorizacaoAnalgesico(valor) {
     const rotulos = { NENHUM: 'Nenhum', PARACETAMOL: 'Paracetamol', DIPIRONA: 'Dipirona', AMBOS: 'Paracetamol e dipirona' };
     return rotulos[valor] ?? 'Não informado';
+}
+
+export function mascararTelefone(telefone) {
+    const numeros = String(telefone ?? '').replace(/\D/g, '').slice(0, 11);
+    if (!numeros) return '';
+    if (numeros.length <= 2) return `(${numeros}`;
+    const ddd = numeros.slice(0, 2);
+    const local = numeros.slice(2);
+    if (numeros.length === 11) return `(${ddd}) ${local[0]} ${local.slice(1, 5)}-${local.slice(5)}`;
+    return `(${ddd}) ${local.slice(0, 4)}${local.length > 4 ? `-${local.slice(4)}` : ''}`;
 }
 
 export function formatarTelefone(telefone) {
@@ -167,6 +182,7 @@ export function normalizarProfissionais(turma) {
     return profissionais.filter(Boolean).map((profissional) => ({
         id: profissional.id,
         nome: profissional.pessoa?.nome || profissional.nome || 'Profissional não informado',
+        cargo: profissional.cargo ?? profissional.funcao,
     }));
 }
 

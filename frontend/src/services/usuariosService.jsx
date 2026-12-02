@@ -1,6 +1,10 @@
 import { api } from './api';
 
 export const usuariosService = {
+    async listarPaginados(params, signal) {
+        const { data } = await api.get('/usuarios', { params, signal });
+        return data;
+    },
     async listarTodos(signal) {
         const { data } = await api.get('/usuarios', { signal });
         return data;
@@ -9,8 +13,11 @@ export const usuariosService = {
         const { data } = await api.post('/usuarios', dadosUsuario);
         return data;
     },
-    async buscarFuncionariosElegiveis(q, signal) {
-        const { data } = await api.get('/pessoas-elegiveis', { params: { q }, signal });
+    async editar(id, dadosUsuario) {
+        const { data } = await api.patch(`/usuarios/${id}`, dadosUsuario);
         return data;
+    },
+    async excluir(id) {
+        await api.delete(`/usuarios/${id}`);
     },
 };

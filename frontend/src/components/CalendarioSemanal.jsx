@@ -1,4 +1,5 @@
 import { converterHora, formatarHora, formatarDataBR } from "../utils/formatters";
+import { Spinner } from './Spinner';
 
 const DIAS_SEMANA = [
     { numero: 1, nome: 'Seg' },
@@ -131,26 +132,25 @@ export function CalendarioSemanal({ agenda, dataReferencia, onSelecionarSemana, 
             </header>
 
             <div className="flex flex-wrap items-center gap-sm border-b border-gray-300 px-md py-sm">
-                <button type="button" aria-label="Semana anterior" disabled={carregando || !agenda}
+                <button data-testid="aluno-agenda-semana-anterior" type="button" aria-label="Semana anterior" disabled={carregando || !agenda}
                     onClick={() => onSelecionarSemana(adicionarDias(agenda.semana_inicio, -7))}
                     className="rounded-sm border border-gray-300 px-sm py-xs text-sm disabled:opacity-50">←</button>
-                <button type="button" onClick={() => onSelecionarSemana('')} disabled={carregando}
+                <button data-testid="aluno-agenda-semana-atual" type="button" onClick={() => onSelecionarSemana('')} disabled={carregando}
                     className="rounded-sm border border-gray-300 px-sm py-xs text-sm disabled:opacity-50">Semana atual</button>
-                <button type="button" aria-label="Próxima semana" disabled={carregando || !agenda}
+                <button data-testid="aluno-agenda-semana-seguinte" type="button" aria-label="Próxima semana" disabled={carregando || !agenda}
                     onClick={() => onSelecionarSemana(adicionarDias(agenda.semana_inicio, 7))}
                     className="rounded-sm border border-gray-300 px-sm py-xs text-sm disabled:opacity-50">→</button>
                 <label className="flex items-center gap-sm text-sm text-text-muted">
                     Ir para a semana de
-                    <input type="date" aria-label="Data de referência da semana" disabled={carregando}
+                    <input data-testid="aluno-agenda-data-referencia" type="date" aria-label="Data de referência da semana" disabled={carregando}
                         value={dataReferencia || agenda?.semana_inicio || ''}
                         onChange={(event) => onSelecionarSemana(event.target.value)}
                         className="rounded-sm border border-gray-300 bg-bg-surface px-sm py-xs text-text-main" />
                 </label>
             </div>
 
-            {carregando ? <p role="status" className="p-md text-sm text-text-muted">Carregando agenda...</p>
-                : erro ? <p role="alert" className="p-md text-sm text-red-700">{erro}</p>
-                : <div className="overflow-x-auto">
+            <div className="relative" data-testid="aluno-agenda-grade">
+                <div className={`overflow-x-auto ${carregando ? 'opacity-40' : ''}`} aria-hidden={carregando || Boolean(erro) || undefined}>
                 <div className="min-w-[560px]">
                 <div className="grid grid-cols-[56px_repeat(5,minmax(96px,1fr))] border-b border-gray-300 bg-bg-main">
                     <div />
@@ -183,7 +183,14 @@ export function CalendarioSemanal({ agenda, dataReferencia, onSelecionarSemana, 
                     ))}
                 </div>
                 </div>
-            </div>}
+                </div>
+                {carregando && <div className="absolute inset-0 z-20 flex items-center justify-center bg-bg-surface/70">
+                    <Spinner size={32} label="Carregando agenda..." />
+                </div>}
+                {!carregando && erro && <div className="absolute inset-0 z-20 flex items-center justify-center bg-bg-surface/90 p-md">
+                    <p role="alert" className="text-sm text-red-700">{erro}</p>
+                </div>}
+            </div>
 
             {!carregando && !erro && eventos.length === 0 && (
                 <p className="border-t border-slate-200 px-md py-lg text-center text-sm text-text-muted">

@@ -35,6 +35,11 @@ enum status {
   PROVISORIO
 }
 
+enum status_simples {
+  ATIVO
+  INATIVO
+}
+
 enum autorizacao_analgesico {
   NENHUM
   PARACETAMOL
@@ -48,7 +53,7 @@ model pessoa {
   telefone        String?
   data_nascimento DateTime? @db.Date
   status_geral    status    @default(ATIVO)
-  created_at      DateTime  @default(now())
+  created_at      DateTime  @default(now()) @db.Timestamptz(3)
   updated_at      DateTime  @updatedAt
 
   aluno              aluno?
@@ -61,17 +66,19 @@ model aluno {
   id               Int          @id @default(autoincrement())
   pessoa_id        Int          @unique
   pessoa           pessoa       @relation(fields: [pessoa_id], references: [id])
-  turno            turno_padrao
-  participa_almoco Boolean      @default(false)
-  participa_procan Boolean      @default(false)
+  turno            turno_padrao?
+  participa_almoco Boolean?     @default(false)
+  participa_procan Boolean?     @default(false)
   observacoes      String?      @db.Text
   status           status_aluno @default(RASCUNHO)
   dias_frequencia  Int[]
+  deleted_at       DateTime?    @db.Timestamptz(3)
 
   matriculas_turmas     matricula_turma[]
   atendimentos_clinicos atendimento_clinico[]
   responsaveis          aluno_responsavel[]
   dados_medicos         aluno_dados_medicos?
+  ocorrencias           ocorrencia_aluno[]
 }
 
 model aluno_responsavel {
@@ -81,7 +88,7 @@ model aluno_responsavel {
   aluno_id   Int
   aluno      aluno    @relation(fields: [aluno_id], references: [id])
   parentesco String?  @db.VarChar(30)
-  created_at DateTime @default(now())
+  created_at DateTime @default(now()) @db.Timestamptz(3)
   updated_at DateTime @updatedAt
 
   @@unique([aluno_id, pessoa_id])
@@ -96,7 +103,7 @@ model aluno_dados_medicos {
   usa_medicamento             Boolean?
   medicamentos_descricao      String?                 @db.Text
   autorizacao_analgesico      autorizacao_analgesico?
-  created_at                  DateTime                @default(now())
+  created_at                  DateTime                @default(now()) @db.Timestamptz(3)
   updated_at                  DateTime                @updatedAt
 }
 
@@ -105,25 +112,57 @@ model funcionario {
   pessoa_id Int    @unique
   pessoa    pessoa @relation(fields: [pessoa_id], references: [id])
   cargo     String
+  deleted_at DateTime? @db.Timestamptz(3)
 
-  turmas                turma[]
+  turmas                turma_profissional[]
   atendimentos_clinicos atendimento_clinico[]
+  atendimento_sessoes   atendimento_sessao[]
 }
 
 model usuario {
   id         Int    @id @default(autoincrement())
   pessoa_id  Int    @unique
   pessoa     pessoa @relation(fields: [pessoa_id], references: [id])
-  email      String @unique
-  senha_hash String
+  email      String? @unique
+  senha_hash String?
+  deve_trocar_senha Boolean @default(true)
+  senha_versao Int @default(1)
   role       String
+  status     status_simples @default(ATIVO)
+  deleted_at DateTime? @db.Timestamptz(3)
+  ocorrencias ocorrencia_aluno[]
+}
+
+model ocorrencia_aluno {
+  id                 Int      @id @default(autoincrement())
+  aluno_id           Int
+  aluno              aluno    @relation(fields: [aluno_id], references: [id])
+  usuario_relator_id Int
+  usuario_relator    usuario  @relation(fields: [usuario_relator_id], references: [id])
+  resumo             String   @db.VarChar(200)
+  descricao          String   @db.Text
+  ocorrido_em        DateTime @db.Timestamptz(3)
+  created_at         DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([aluno_id, ocorrido_em])
+  @@index([usuario_relator_id])
 }
 
 model ambiente {
   id     Int     @id @default(autoincrement())
   nome   String
-  status status  @default(ATIVO)
+  status status_simples  @default(ATIVO)
   turmas turma[]
+}
+
+model ano_letivo {
+  id          Int      @id @default(autoincrement())
+  ano         Int      @unique
+  data_inicio DateTime @db.Date
+  data_fim    DateTime @db.Date
+  created_at  DateTime @default(now()) @db.Timestamptz(3)
+  updated_at  DateTime @default(now()) @updatedAt @db.Timestamptz(3)
+  turmas      turma[]
 }
 
 model turma {
@@ -135,28 +174,65 @@ model turma {
   ambiente_id       Int
   ambiente          ambiente     @relation(fields: [ambiente_id], references: [id])
   descricao         String?
-  profissional_id   Int
-  profissional      funcionario  @relation(fields: [profissional_id], references: [id])
-  ano_letivo        Int?
-  status            status       @default(ATIVO)
-  created_at        DateTime     @default(now())
+  ano_letivo_id     Int?
+  ano_letivo        ano_letivo? @relation(fields: [ano_letivo_id], references: [id], onDelete: Restrict)
+  status            status_simples       @default(ATIVO)
+  deleted_at        DateTime?    @db.Timestamptz(3)
+  created_at        DateTime     @default(now()) @db.Timestamptz(3)
 
   horarios   turma_horario[]
   matriculas matricula_turma[]
+  profissionais turma_profissional[]
 
   @@index([ambiente_id])
-  @@index([profissional_id])
+  @@index([ano_letivo_id])
+}
+
+model turma_profissional {
+  id              Int         @id @default(autoincrement())
+  turma_id        Int
+  turma           turma       @relation(fields: [turma_id], references: [id], onDelete: Restrict)
+  profissional_id Int
+  profissional    funcionario @relation(fields: [profissional_id], references: [id], onDelete: Restrict)
+  data_inicio     DateTime?   @db.Date
+  data_fim        DateTime?   @db.Date
+  created_at      DateTime    @default(now()) @db.Timestamptz(3)
+
+  @@index([turma_id, data_fim])
+  @@index([profissional_id, data_fim])
 }
 
 model turma_horario {
-  id          Int      @id @default(autoincrement())
+  id          Int       @id @default(autoincrement())
   turma_id    Int
-  turma       turma    @relation(fields: [turma_id], references: [id])
+  turma       turma     @relation(fields: [turma_id], references: [id])
   dia_semana  Int
-  hora_inicio DateTime @db.Time
-  hora_fim    DateTime @db.Time
+  hora_inicio DateTime  @db.Time
+  hora_fim    DateTime  @db.Time
+  data_inicio DateTime? @db.Date
+  data_fim    DateTime? @db.Date
 
   @@index([turma_id])
+}
+
+model horario_regular {
+  id          Int          @id @default(autoincrement())
+  turno       turno_padrao
+  dia_semana  Int
+  hora_inicio DateTime     @db.Time
+  hora_fim    DateTime     @db.Time
+  data_inicio DateTime     @db.Date
+
+  @@unique([turno, data_inicio, dia_semana])
+}
+
+model horario_oficina {
+  id          Int          @id @default(autoincrement())
+  turno       turno_padrao
+  hora_inicio DateTime     @db.Time
+  hora_fim    DateTime     @db.Time
+
+  @@unique([turno, hora_inicio, hora_fim])
 }
 
 model matricula_turma {
@@ -168,10 +244,16 @@ model matricula_turma {
   data_inicio DateTime? @db.Date
   data_fim    DateTime? @db.Date
   status      status    @default(ATIVO)
-  created_at  DateTime  @default(now())
+  created_at  DateTime  @default(now()) @db.Timestamptz(3)
 
   @@index([aluno_id])
   @@index([turma_id])
+}
+
+model modalidade {
+  id Int @id @default(autoincrement())
+  nome String @db.VarChar(200)
+  atendimentos atendimento_clinico[]
 }
 
 model atendimento_clinico {
@@ -180,7 +262,8 @@ model atendimento_clinico {
   aluno            aluno            @relation(fields: [aluno_id], references: [id])
   profissional_id  Int
   profissional     funcionario      @relation(fields: [profissional_id], references: [id])
-  modalidade       String
+  modalidade_id Int
+  modalidade_cadastrada modalidade @relation(fields: [modalidade_id], references: [id], onDelete: Restrict)
   tipo_recorrencia tipo_recorrencia @default(EVENTUAL)
   data_inicio      DateTime         @db.Date
   hora_inicio      DateTime         @db.Time
@@ -188,25 +271,31 @@ model atendimento_clinico {
   frequencia       Int?
   dias_semana      Int[]
   data_termino     DateTime?        @db.Date
+  data_cancelamento DateTime?       @db.Date
   status           status           @default(ATIVO)
-  createdAt        DateTime         @default(now())
+  createdAt        DateTime         @default(now()) @db.Timestamptz(3)
 
   sessoes atendimento_sessao[]
 
   @@index([aluno_id])
   @@index([profissional_id])
+  @@index([modalidade_id])
 }
 
 model atendimento_sessao {
   id                     Int                 @id @default(autoincrement())
   atendimento_clinico_id Int
   atendimento_clinico    atendimento_clinico @relation(fields: [atendimento_clinico_id], references: [id])
+  profissional_id       Int
+  profissional          funcionario         @relation(fields: [profissional_id], references: [id])
   data_sessao            DateTime            @db.Date
   hora_inicio            DateTime            @db.Time
   duracao_minutos        Int
   status                 status              @default(ATIVO)
+  data_cancelamento      DateTime?           @db.Date
 
   @@index([atendimento_clinico_id])
+  @@index([profissional_id])
 }
 
 model Sessao {

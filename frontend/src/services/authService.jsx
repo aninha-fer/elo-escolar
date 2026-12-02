@@ -1,26 +1,29 @@
-import { api } from './api';
+import { api, conexao } from './api';
 
 const tratarSessaoLocalmente = { tratarSessaoLocalmente: true };
 
 export const authService = {
-  async login({ email, senha }) {
+  async registrarAtividade(signal) {
+    await api.post('/auth/atividade', undefined, { signal });
+  },
+  async trocarSenhaInicial(dados, signal) {
+    const { data } = await api.post('/auth/primeiro-acesso/senha', dados, { ...tratarSessaoLocalmente, signal });
+    return data;
+  },
+  async login({ email, senha }, signal) {
     const { data } = await api.post(
       '/auth/login',
       { email, senha },
-      tratarSessaoLocalmente,
+      { ...tratarSessaoLocalmente, sessaoPublica: true, signal },
     );
     return data;
   },
 
   async obterSessao(signal) {
-    const { data } = await api.get('/auth/me', {
-      ...tratarSessaoLocalmente,
-      signal,
-    });
-    return data;
+    return conexao.verificar({ signal });
   },
 
-  async logout() {
-    await api.post('/auth/logout', undefined, tratarSessaoLocalmente);
+  async logout(signal) {
+    await api.post('/auth/logout', undefined, { ...tratarSessaoLocalmente, sessaoPublica: true, signal });
   },
 };

@@ -1,11 +1,17 @@
-const { criarUsuarioDTO, buscarPessoasElegiveisDTO } = require('../dtos/usuarioDTO');
+const { criarUsuarioDTO, editarUsuarioDTO, editarUsuarioParamsDTO } = require('../dtos/usuarioDTO');
 const usuariosService = require('../services/usuarioService');
+const { lerPaginacao } = require('../dtos/paginacaoDTO');
 
 function responderErro(res, erro) {
+  if (erro.name === 'ZodError') return res.status(400).json({ erros: erro.issues });
   if (erro instanceof usuariosService.ErroUsuario) {
-    return res.status(erro.statusCode).json({ erro: erro.message });
+    return res.status(erro.statusCode).json({
+      erro: erro.message,
+      ...(erro.campo ? { erros: [{ campo: erro.campo, mensagem: erro.message }] } : {}),
+    });
   }
 
+  if (erro.statusCode === 400) return res.status(400).json({ erro: erro.message });
   console.error('Falha em uma operação de usuários.', {
     nome: erro.name,
     codigo: erro.code,
@@ -16,23 +22,8 @@ function responderErro(res, erro) {
 
 async function listarUsuarios(req, res) {
   try {
-    const usuarios = await usuariosService.listarUsuarios();
+    const usuarios = await usuariosService.listarUsuarios(lerPaginacao(req.query));
     return res.json(usuarios);
-  } catch (erro) {
-    return responderErro(res, erro);
-  }
-}
-
-async function buscarPessoasElegiveis(req, res) {
-  const resultado = buscarPessoasElegiveisDTO.safeParse(req.query);
-
-  if (!resultado.success) {
-    return res.status(400).json({ erro: 'Informe um termo de busca entre 2 e 100 caracteres.' });
-  }
-
-  try {
-    const pessoas = await usuariosService.buscarPessoasElegiveis(resultado.data.q);
-    return res.json(pessoas);
   } catch (erro) {
     return responderErro(res, erro);
   }
@@ -58,4 +49,42 @@ async function criarUsuario(req, res) {
   }
 }
 
-module.exports = { listarUsuarios, buscarPessoasElegiveis, criarUsuario };
+async function editarUsuario(req, res) {
+  const parametros = editarUsuarioParamsDTO.safeParse(req.params);
+  if (!parametros.success) {
+    return res.status(400).json({ erro: 'ID do usuário inválido.' });
+  }
+  const resultado = editarUsuarioDTO.safeParse(req.body);
+
+  if (!resultado.success) {
+    const erros = resultado.error.issues.map(({ path, code, message }) => ({
+      campo: path.join('.'),
+      mensagem: code === 'unrecognized_keys' ? 'Há campos não permitidos.' : message,
+    }));
+
+    return res.status(400).json({ erro: 'Dados inválidos para editar o usuário.', erros });
+  }
+
+  try {
+    const usuario = await usuariosService.editarUsuario(parametros.data.id, resultado.data);
+    return res.status(200).json(usuario);
+  } catch (erro) {
+    return responderErro(res, erro);
+  }
+}
+
+async function excluirUsuario(req, res) {
+  const parametros = editarUsuarioParamsDTO.safeParse(req.params);
+  if (!parametros.success) {
+    return res.status(400).json({ erro: 'ID do usuário inválido.' });
+  }
+
+  try {
+    await usuariosService.excluirUsuario(parametros.data.id);
+    return res.status(204).send();
+  } catch (erro) {
+    return responderErro(res, erro);
+  }
+}
+
+module.exports = { listarUsuarios, criarUsuario, editarUsuario, excluirUsuario };

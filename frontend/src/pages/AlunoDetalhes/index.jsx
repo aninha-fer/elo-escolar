@@ -1,5 +1,8 @@
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { useState, useEffect } from 'react';
+import { useToast } from '../../contexts/ToastContext';
+import { useParams, useSearchParams } from 'react-router-dom';
+import { useState, useEffect, useRef } from 'react';
+import { useListagemInfinita } from '../../hooks/useListagemInfinita';
+import { CarregarMais } from '../../components/CarregarMais';
 import { alunoService } from '../../services/alunoService';
 import { turmasService } from '../../services/turmasService';
 import { VisaoGeral } from './components/VisaoGeral';
@@ -7,24 +10,48 @@ import { Oficinas } from './components/Oficinas';
 import { formatarDataHoraInstituicao, formatarTurno } from '../../utils/formatters';
 import { Atendimentos } from './components/Atendimentos';
 import { useAuth } from '../../contexts/AuthContext';
+import { BotaoVoltar } from '../../components/BotaoVoltar';
+import { FormularioAluno } from '../Alunos/FormularioAluno';
+import { Ocorrencias } from './components/Ocorrencias';
+import { ocorrenciasService } from '../../services/ocorrenciasService';
+import { BotaoExportarCalendario } from '../../components/BotaoExportarCalendario';
+import { CarregamentoCentralizado } from '../../components/CarregamentoCentralizado';
+
+const estilosStatus = {
+    ATIVO: 'bg-emerald-50 text-emerald-600 before:bg-emerald-600',
+    INATIVO: 'bg-slate-100 text-slate-500 before:bg-slate-400',
+    RASCUNHO: 'bg-amber-50 text-amber-600 before:bg-amber-500',
+};
+
+const carregarOficinas = ({ id, ...params }, signal) => alunoService.buscarOficinasPorId(id, signal, params);
+const carregarAtendimentos = ({ id, ...params }, signal) => alunoService.buscarAtendimentosPorId(id, signal, params);
+const carregarOcorrencias = ({ id, ...params }, signal) => ocorrenciasService.listar(id, signal, params);
 
 export function AlunoDetalhes() {
+    const { notificar } = useToast();
     const { id } = useParams();
-    const navigate = useNavigate();
     const [searchParams, setSearchParams] = useSearchParams();
     const [aluno, setAluno] = useState(null);
     const [agenda, setAgenda] = useState(null);
-    const [oficinas, setOficinas] = useState([]);
-    const [atendimentos, setAtendimentos] = useState([]);
+    const [versaoOcorrencias, setVersaoOcorrencias] = useState(0);
     const [carregandoAgenda, setCarregandoAgenda] = useState(true);
     const [erroAgenda, setErroAgenda] = useState(null);
     const [oficinasDisponiveis, setOficinasDisponiveis] = useState([]);
     const [refreshToken, setRefreshToken] = useState(0);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState(null);
+    const [alunoEdicao, setAlunoEdicao] = useState(null);
+    const [carregandoEdicao, setCarregandoEdicao] = useState(false);
+    const edicaoController = useRef(null);
     const dataReferencia = searchParams.get('data') || '';
     const { usuario } = useAuth();
     const podeEditar = usuario?.role === 'admin';
+
+    useEffect(() => () => edicaoController.current?.abort(), [id]);
+
+    const listaOficinas = useListagemInfinita(carregarOficinas, { id }, refreshToken);
+    const listaAtendimentos = useListagemInfinita(carregarAtendimentos, { id }, refreshToken);
+    const listaOcorrencias = useListagemInfinita(carregarOcorrencias, { id }, `${refreshToken}:${versaoOcorrencias}`);
 
     useEffect(() => {
         let diaConsultado = formatarDataHoraInstituicao().slice(0, 10);
@@ -59,17 +86,13 @@ export function AlunoDetalhes() {
             try {
                 setLoading(true);
                 setError(null);
-                const [dados, inscricoes, disponiveis, atendimentosAluno] = await Promise.all([
+                const [dados, disponiveis] = await Promise.all([
                     alunoService.buscarPorId(id, controller.signal),
-                    alunoService.buscarOficinasPorId(id, controller.signal),
-                    turmasService.listarOficinasDisponiveis(controller.signal),
-                    alunoService.buscarAtendimentosPorId(id, controller.signal),
+                    turmasService.listarOficinasAtivas(controller.signal),
                 ]);
                 if (controller.signal.aborted) return;
                 setAluno(dados);
-                setOficinas(inscricoes);
                 setOficinasDisponiveis(disponiveis);
-                setAtendimentos(atendimentosAluno);
             } catch (err) {
                 if (err.name === 'CanceledError' || err.code === 'ERR_CANCELED') return;
 
@@ -108,17 +131,17 @@ export function AlunoDetalhes() {
         return () => controller.abort();
     }, [id, refreshToken, dataReferencia]);
 
-    if (loading) return <div className="p-4">Carregando dados do aluno...</div>;
+    if (loading) return <div className="flex min-h-full flex-col"><CarregamentoCentralizado label="Carregando dados do aluno..." /></div>;
     if (error) return <div className="p-4 text-red-600 bg-red-50 rounded">{error}</div>;
 
     const turmaRegular = aluno?.turma_regular;
-    const quantidadeOficinas = new Set(oficinas.map((oficina) => oficina.turma_id)).size;
     const abaAtiva = searchParams.get('aba') || 'visao-geral';
 
     const TABS = [
         { id: 'visao-geral', label: 'Visão Geral', count: null },
-        { id: 'oficinas', label: 'Oficinas', count: quantidadeOficinas },
-        { id: 'atendimentos', label: 'Atendimentos', count: atendimentos.length },
+        { id: 'oficinas', label: 'Oficinas', count: listaOficinas.carregando || listaOficinas.erro ? null : listaOficinas.total },
+        { id: 'atendimentos', label: 'Atendimentos', count: listaAtendimentos.carregando || listaAtendimentos.erro ? null : listaAtendimentos.total },
+        { id: 'ocorrencias', label: 'Ocorrências', count: listaOcorrencias.carregando || listaOcorrencias.erro ? null : listaOcorrencias.total },
         // { id: 'historico', label: 'Histórico', count: null },
     ];
 
@@ -126,7 +149,7 @@ export function AlunoDetalhes() {
         setSearchParams((atuais) => {
             atuais.set('aba', idAba);
             return atuais;
-        });
+        }, { replace: true });
     }
 
     function selecionarSemana(data) {
@@ -134,38 +157,55 @@ export function AlunoDetalhes() {
             if (data) atuais.set('data', data);
             else atuais.delete('data');
             return atuais;
-        });
+        }, { replace: true });
     }
 
     function atualizarDados() {
         setRefreshToken((token) => token + 1);
     }
 
+    async function abrirEdicao() {
+        if (!podeEditar || edicaoController.current) return;
+        const controller = new AbortController();
+        edicaoController.current = controller;
+        setCarregandoEdicao(true);
+        try {
+            const dados = await alunoService.buscarPorId(id, controller.signal);
+            if (!controller.signal.aborted) setAlunoEdicao(dados);
+        } catch (err) {
+            if (!controller.signal.aborted) notificar(err.response?.data?.erro || 'Não foi possível carregar o aluno para edição. Tente novamente.');
+        } finally {
+            if (edicaoController.current === controller) {
+                edicaoController.current = null;
+                setCarregandoEdicao(false);
+            }
+        }
+    }
+
+    function alunoSalvo() {
+        setAlunoEdicao(null);
+        atualizarDados();
+    }
+
     return (
         <div className="space-y-lg">
-            <div className="flex items-center gap-md">
-                <button
-                    onClick={() => navigate('/alunos')}
-                    className="px-sm py-sm text-sm font-medium text-tertiary font-semibold bg-bg-surface border border-tertiary rounded-md hover:bg-gray-50 transition-colors"
-                >
-                    ← Voltar
-                </button>
-
+            <div className="flex flex-wrap items-center gap-md">
+                <BotaoVoltar data-testid="aluno-voltar" to='/alunos' />
                 <div>
                     <h1 className="text-xl font-bold text-text-main">
                         {aluno?.pessoa?.nome ?? aluno?.nome ?? 'Aluno'}
                     </h1>
                     <div className="flex items-center gap-sm mt-sm">
-                        <span className="inline-flex items-center gap-sm px-md py-xs rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800">
-                            <span className="size-1.5 rounded-full bg-emerald-500"></span>
+                        <span className={`inline-flex items-center gap-sm px-md py-xs rounded-full text-xs font-semibold before:size-1.5 before:shrink-0 before:rounded-full ${estilosStatus[aluno?.status] ?? estilosStatus.RASCUNHO}`}>
                             {aluno?.status ?? 'Status'}
                         </span>
                         <p className="text-sm text-text-muted">
                             Período: {formatarTurno(aluno?.turno) ?? 'Turno'} <span className="mx-1">•</span>
-                            {turmaRegular?.nome ?? 'Sem turma regular'}
+                            {turmaRegular ? `${turmaRegular.nome}${turmaRegular.status === 'INATIVO' ? ' — Inativa' : ''}` : 'Sem turma regular'}
                         </p>
                     </div>
                 </div>
+                <BotaoExportarCalendario alunoId={id} disabled={!aluno} className="ml-auto" testId="aluno-exportar-calendario" />
             </div>
 
             <div className="border-b border-gray-200">
@@ -173,7 +213,7 @@ export function AlunoDetalhes() {
                     {TABS.map((tab) => {
                         const isSelected = abaAtiva === tab.id;
                         return (
-                            <button key={tab.id} onClick={() => handleTrocarAba(tab.id)} className={`flex items-center gap-xs py-sm px-1 border-b-2 font-semibold text-sm transition-colors ${isSelected ? 'border-secondary text-secondary' : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'}`}>
+                            <button data-testid={`aluno-aba-${tab.id}`} key={tab.id} onClick={() => handleTrocarAba(tab.id)} className={`flex items-center gap-xs py-sm px-1 border-b-2 font-semibold text-sm transition-colors ${isSelected ? 'border-secondary text-secondary' : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'}`}>
                                 <span>{tab.label}</span>
                                 {tab.count !== null && (
                                     <span className={`text-xs rounded-full ${isSelected ? 'text-secondary' : 'bg-gray-100 text-gray-600'}`}>
@@ -188,26 +228,48 @@ export function AlunoDetalhes() {
 
             <div className="mt-lg">
                 {abaAtiva === 'visao-geral' && (
-                    <VisaoGeral dadosAluno={aluno} agenda={agenda} turmaRegular={turmaRegular}
-                        dataReferencia={dataReferencia} onSelecionarSemana={selecionarSemana}
-                        carregandoAgenda={carregandoAgenda} erroAgenda={erroAgenda} />
+                    <VisaoGeral
+                        dadosAluno={aluno}
+                        agenda={agenda}
+                        turmaRegular={turmaRegular}
+                        dataReferencia={dataReferencia}
+                        onSelecionarSemana={selecionarSemana}
+                        carregandoAgenda={carregandoAgenda}
+                        erroAgenda={erroAgenda}
+                        permissao={podeEditar}
+                        onEditar={abrirEdicao}
+                        carregandoEdicao={carregandoEdicao}
+                    />
                 )}
                 {abaAtiva === 'oficinas' && (
-                    <Oficinas
-                        oficinas={oficinas}
+                    <>
+                    {!listaOficinas.carregando && !listaOficinas.erro && <Oficinas
+                        oficinas={listaOficinas.itens} totalAtivas={listaOficinas.totalAtivas}
                         oficinasDisponiveis={oficinasDisponiveis}
                         turno={aluno?.turno}
                         idAluno={id}
                         statusAluno={aluno?.status}
                         onSuccess={atualizarDados}
                         permissao={podeEditar}
-                    />
+                    />}
+                    <CarregarMais testId="aluno-oficinas-paginacao" listagem={listaOficinas} />
+                    </>
                 )}
                 {abaAtiva === 'atendimentos' && (
-                    <Atendimentos atendimentos={atendimentos} idAluno={id} statusAluno={aluno?.status} onSuccess={atualizarDados} permissao={podeEditar}/>
+                    <>
+                    {!listaAtendimentos.carregando && !listaAtendimentos.erro && <Atendimentos atendimentos={listaAtendimentos.itens} total={listaAtendimentos.total} idAluno={id} statusAluno={aluno?.status} onSuccess={atualizarDados} permissao={podeEditar}/>}
+                    <CarregarMais testId="aluno-atendimentos-paginacao" listagem={listaAtendimentos} />
+                    </>
                 )}
+                {abaAtiva === 'ocorrencias' && <><Ocorrencias key={id} ocorrencias={listaOcorrencias.itens} idAluno={id} statusAluno={aluno?.status}
+                    carregando={listaOcorrencias.carregando} erro={listaOcorrencias.erro}
+                    onSuccess={() => setVersaoOcorrencias((versao) => versao + 1)}
+                    onTentarNovamente={() => setVersaoOcorrencias((versao) => versao + 1)} />
+                    {!listaOcorrencias.carregando && !listaOcorrencias.erro && <CarregarMais testId="aluno-ocorrencias-paginacao" listagem={listaOcorrencias} />}</>}
                 {/* {abaAtiva === 'historico' && <AbaHistorico alunoId={id} />} */}
             </div>
+            {podeEditar && alunoEdicao && Number(alunoEdicao.id) === Number(id) && <FormularioAluno key={alunoEdicao.id}
+                aluno={alunoEdicao} onClose={() => setAlunoEdicao(null)} onSalvo={alunoSalvo} />}
         </div>
     );
 }

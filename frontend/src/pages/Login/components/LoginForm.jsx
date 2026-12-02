@@ -1,30 +1,39 @@
-import { useState } from 'react';
+import { useToast } from '../../../contexts/ToastContext';
+import { useEffect, useRef, useState } from 'react';
 import { useAuth } from '../../../contexts/AuthContext';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useLocation } from 'react-router-dom';
 import { Input } from '../../../components/Input';
 import { Button } from '../../../components/Button';
 import { LoginIcon } from './LoginIcon';
 
 export function LoginForm() {
+    const { notificar } = useToast();
+    const location = useLocation();
+    const { entrar, avisoSessao } = useAuth();
     const [email, setEmail] = useState('');
     const [senha, setSenha] = useState('');
     const [mostrarSenha, setMostrarSenha] = useState(false);
-    const [lembrar, setLembrar] = useState(true);
     const [erros, setErros] = useState({});
-    const [aviso, setAviso] = useState('');
+    const avisoInicial = useRef(location.state?.aviso || avisoSessao);
+    useEffect(() => {
+        if (avisoInicial.current) {
+            notificar(avisoInicial.current);
+            avisoInicial.current = null;
+        }
+    }, [notificar]);
     const navigate = useNavigate();
-    const { entrar } = useAuth();
     const [enviando, setEnviando] = useState(false);
+    const envio = useRef(false);
 
     function alterarCampo(campo, valor) {
         if (campo === 'email') setEmail(valor);
         else setSenha(valor);
         setErros((atuais) => ({ ...atuais, [campo]: undefined }));
-        setAviso('');
     }
 
     async function enviar(event) {
         event.preventDefault();
+        if (envio.current) return;
         const campos = event.currentTarget.elements;
         const novosErros = {};
 
@@ -34,13 +43,13 @@ export function LoginForm() {
         else if (senha.length < 8) novosErros.senha = 'A senha deve ter pelo menos 8 caracteres.';
 
         setErros(novosErros);
-        setAviso('');
         const primeiroErro = Object.keys(novosErros)[0];
         if (primeiroErro) {
             campos[primeiroErro].focus();
             return;
         }
 
+        envio.current = true;
         setEnviando(true);
 
         try {
@@ -49,23 +58,27 @@ export function LoginForm() {
         } catch (error) {
             const codigo = error.response?.status;
 
-            if (codigo === 401) {
-                setAviso('E-mail ou senha inválidos.');
+            if (error.code === 'ERR_CANCELED') return;
+            if (['RESULTADO_NAO_CONFIRMADO', 'CONEXAO_INDISPONIVEL', 'RESPOSTA_INVALIDA'].includes(error.code)) {
+                notificar(error.response.data.erro);
+            } else if (codigo === 401) {
+                notificar('E-mail ou senha inválidos.');
             } else if (codigo === 403) {
-                setAviso('Acesso negado.');
+                notificar('Acesso negado.');
             } else if (codigo === 429) {
-                setAviso('Muitas tentativas. Tente novamente mais tarde.');
+                notificar('Muitas tentativas. Tente novamente mais tarde.');
             } else {
-                setAviso('Não foi possível entrar. Tente novamente.');
+                notificar('Não foi possível entrar. Tente novamente.');
             }
         } finally {
+            envio.current = false;
             setEnviando(false);
         }
     }
 
     return (
         <form className="login-form" onSubmit={enviar} noValidate>
-            <Input
+            <Input data-testid="login-email"
                 id="login-email" name="email" type="email" label="E-mail"
                 placeholder="nome@apae.com" autoComplete="username" autoCapitalize="none" spellCheck={false}
                 required value={email} onChange={(event) => alterarCampo('email', event.target.value)}
@@ -73,7 +86,7 @@ export function LoginForm() {
                 aria-invalid={Boolean(erros.email)} aria-describedby={erros.email ? 'login-email-error' : undefined}
             />
             {erros.email && <p className="login-error" id="login-email-error">{erros.email}</p>}
-            <Input
+            <Input data-testid="login-senha"
                 id="login-senha" name="senha" type={mostrarSenha ? 'text' : 'password'} label="Senha"
                 placeholder="Digite sua senha" autoComplete="current-password" minLength={8}
                 required value={senha} onChange={(event) => alterarCampo('senha', event.target.value)}
@@ -81,7 +94,7 @@ export function LoginForm() {
                 inputClassName="pr-12"
                 aria-invalid={Boolean(erros.senha)} aria-describedby={erros.senha ? 'login-senha-error' : undefined}
                 trailingAdornment={
-                    <button type="button" className="login-password-toggle absolute right-0 top-0 flex h-full w-12 items-center justify-center"
+                    <button data-testid="login-mostrar-senha" type="button" className="login-password-toggle absolute right-0 top-0 flex h-full w-12 items-center justify-center"
                         aria-label={mostrarSenha ? 'Ocultar senha' : 'Mostrar senha'} aria-pressed={mostrarSenha}
                         aria-controls="login-senha" onClick={() => setMostrarSenha((atual) => !atual)}>
                         <LoginIcon name={mostrarSenha ? 'eye-off' : 'eye'} />
@@ -90,12 +103,12 @@ export function LoginForm() {
             />
             {erros.senha && <p className="login-error" id="login-senha-error">{erros.senha}</p>}
             <div className="login-options flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-                <button type="button" className="login-recovery" onClick={() => setAviso('A recuperação de senha ainda não está disponível. Entre em contato com a administração da instituição.')}>Esqueci minha senha</button>
+                <button data-testid="login-recuperar-senha" type="button" className="login-recovery" onClick={() => notificar('Para redefinir sua senha, entre em contato com a administração da instituição.')}>Esqueci minha senha</button>
             </div>
-            <Button type="submit" className="login-submit" disabled={enviando}>
-                {enviando ? 'Entrando...' : 'Entrar no sistema'}
+            <Button data-testid="login-entrar" type="submit" className="login-submit" loading={enviando} loadingLabel="Entrando no sistema...">
+                Entrar no sistema
             </Button>
-            <p className="login-notice" role="status" aria-live="polite">{aviso}</p>
+
         </form>
     );
 }

@@ -1,5 +1,19 @@
 const { z } = require('zod');
 
+const dataNascimentoDTO = z.string().superRefine((valor, contexto) => {
+  const data = new Date(`${valor}T00:00:00.000Z`);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(valor) || Number.isNaN(data.getTime()) || data.toISOString().slice(0, 10) !== valor) {
+    contexto.addIssue({ code: 'custom', message: 'Data de nascimento inválida.' });
+    return;
+  }
+  const partes = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit'
+  }).formatToParts(new Date());
+  const parte = (tipo) => partes.find((item) => item.type === tipo).value;
+  const hoje = `${parte('year')}-${parte('month')}-${parte('day')}`;
+  if (valor >= hoje) contexto.addIssue({ code: 'custom', message: 'A data de nascimento deve ser anterior a hoje.' });
+});
+
 const textoOpcional = z.preprocess(
   (valor) => typeof valor === 'string' ? valor.trim() || undefined : valor === null ? undefined : valor,
   z.string().optional()
@@ -42,7 +56,7 @@ const dadosMedicosDTO = z.object({
 const criarAlunoBaseDTO = z.object({
   nome: z.string({ required_error: "Nome é obrigatório" }).min(2, "Nome muito curto"),
   telefone: telefoneOpcional,
-  data_nascimento: z.preprocess((valor) => valor === '' || valor === null ? undefined : valor, z.string().refine((valor) => !Number.isNaN(Date.parse(valor)), 'Data de nascimento inválida').optional()),
+  data_nascimento: z.preprocess((valor) => valor === '' || valor === null ? undefined : valor, dataNascimentoDTO.optional()),
   responsaveis: z.array(responsavelDTO).default([]),
   participa_procan: z.boolean().default(false),
   observacoes: textoOpcional,
@@ -59,18 +73,22 @@ const criarAlunoBaseDTO = z.object({
   status: z.enum(['RASCUNHO', 'ATIVO', 'INATIVO']).default('RASCUNHO'),
   turma_id: z.number().int().positive().optional()
 });
-const criarAlunoDTO = criarAlunoBaseDTO.refine(
-  (dados) => {
-    if (dados.status === 'ATIVO' && !dados.turma_id) {
-      return false;
-    }
-    return true;
-  },
-  {
-    message: "A seleção de uma turma regular é obrigatória para salvar um aluno como ATIVO.",
-    path: ["turma_id"]
-  }
-);
+const criarAlunoDTO = criarAlunoBaseDTO;
+
+const editarAlunoDTO = criarAlunoBaseDTO.omit({ status: true, responsaveis: true }).extend({
+  nome: z.string().trim().min(2, 'Informe o nome completo.'),
+  participa_procan: z.boolean(),
+  telefone: z.string().regex(/^\d{10,11}$/, 'Informe um telefone com DDD.').nullable(),
+  data_nascimento: dataNascimentoDTO.nullable(),
+  observacoes: z.string().trim().nullable(),
+  responsaveis: z.array(responsavelDTO.extend({ id: z.number().int().positive().optional() })),
+  status: z.enum(['RASCUNHO', 'ATIVO']),
+  turma_id: z.number().int().positive().nullable(),
+  confirmar_cancelamentos: z.object({
+    matriculas: z.array(z.number().int().positive()), atendimentos: z.array(z.number().int().positive())
+  }).strict(),
+}).partial().strict().refine((dados) => Object.keys(dados).some((campo) => campo !== 'confirmar_cancelamentos' && dados[campo] !== undefined),
+  { message: 'Informe ao menos um campo para atualizar.' });
 
 const getAlunoDTO = z.object({
   id: z.coerce.number().int().positive("O ID do aluno deve ser um número positivo.")
@@ -88,4 +106,6 @@ const getAgendaQueryDTO = z.object({
     }, 'Data inválida.').optional()
 });
 
-module.exports = { criarAlunoDTO, getAgendaAlunoDTO, getAgendaQueryDTO, getAlunoDTO };
+const alterarStatusAlunoDTO = z.object({ status: z.enum(['ATIVO', 'INATIVO']) }).strict();
+
+module.exports = { criarAlunoDTO, editarAlunoDTO, alterarStatusAlunoDTO, getAgendaAlunoDTO, getAgendaQueryDTO, getAlunoDTO };

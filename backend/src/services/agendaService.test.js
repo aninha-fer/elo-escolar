@@ -9,12 +9,41 @@ const { obterAgenda } = require('../controllers/agendaController');
 const data = (valor) => new Date(`${valor}T00:00:00.000Z`);
 const hora = (valor) => new Date(`1970-01-01T${valor}:00.000Z`);
 
+test('sem calendário oficinas ficam ocultas, mas sessões clínicas continuam nas férias', async (t) => {
+  simularBanco(t, { calendarios: [], matriculas: [matricula()], sessoes: [sessao()] });
+  const agenda = await obterAgendaAlunoService(1, '2026-11-02');
+  assert.deepEqual(agenda.eventos.map((e) => e.tipo), ['ATENDIMENTO']);
+});
+
+test('regular respeita calendário próprio e frequência individual, oficina usa qualquer calendário sem duplicar', async (t) => {
+  const c = { data_inicio: data('2026-11-03'), data_fim: data('2026-11-05') };
+  const m = matricula();
+  const horarios = [1, 2, 3, 4, 5].map((dia_semana) => ({ id: dia_semana, dia_semana, hora_inicio: hora('10:00'), hora_fim: hora('11:00') }));
+  simularBanco(t, { aluno: { id: 1, dias_frequencia: [2, 4] }, calendarios: [c, c], matriculas: [
+    { ...m, turma: { ...m.turma, horarios, ano_letivo: { data_inicio: data('2020-01-01'), data_fim: data('2020-12-31') } } },
+    { ...m, id: 31, turma: { ...m.turma, id: 41, tipo: 'REGULAR', horarios, ano_letivo: c } },
+  ] });
+  const { eventos } = await obterAgendaAlunoService(1, '2026-11-02');
+  assert.deepEqual(eventos.filter((e) => e.tipo === 'REGULAR').map((e) => e.data), ['2026-11-03', '2026-11-05']);
+  assert.deepEqual(eventos.filter((e) => e.tipo === 'OFICINA').map((e) => e.data), ['2026-11-03', '2026-11-04', '2026-11-05']);
+  assert.equal(new Set(eventos.map((e) => e.id)).size, eventos.length);
+});
+
+test('oficina retorna no próximo período mesmo vinculada a calendário antigo', async (t) => {
+  const c = { data_inicio: data('2027-02-08'), data_fim: data('2027-12-18') };
+  const m = matricula({ data_inicio: data('2026-01-01') });
+  m.turma.ano_letivo = { data_inicio: data('2026-02-03'), data_fim: data('2026-12-19') };
+  simularBanco(t, { calendarios: [m.turma.ano_letivo, c], matriculas: [m] });
+  assert.equal((await obterAgendaAlunoService(1, '2027-02-01')).eventos.length, 0);
+  assert.equal((await obterAgendaAlunoService(1, '2027-02-08')).eventos.length, 1);
+});
+
 function sessao(alteracoes = {}) {
   return {
-    id: 10, atendimento_clinico_id: 20, status: 'ATIVO',
+    id: 10, atendimento_clinico_id: 20, status: 'ATIVO', data_cancelamento: null,
     data_sessao: data('2026-11-02'), hora_inicio: hora('09:00'), duracao_minutos: 45,
     atendimento_clinico: {
-      aluno_id: 1, status: 'ATIVO', modalidade: 'Fisioterapia',
+      aluno_id: 1, status: 'ATIVO', modalidade_id: 1, modalidade_cadastrada: { nome: 'Fisioterapia' },
       profissional: { pessoa: { nome: 'Ana' } }
     },
     ...alteracoes
@@ -25,20 +54,37 @@ function matricula(alteracoes = {}) {
   return {
     id: 30, aluno_id: 1, status: 'ATIVO', data_inicio: null, data_fim: null,
     turma: {
-      id: 40, nome: 'Música', tipo: 'OFICINA', status: 'ATIVO',
-      ambiente: { nome: 'Sala 1' }, profissional: { pessoa: { nome: 'João' } },
+      id: 40, nome: 'Música', tipo: 'OFICINA', status: 'ATIVO', deleted_at: null,
+      ambiente: { nome: 'Sala 1' }, profissionais: [{ profissional: { id: 1, pessoa: { nome: 'João' } }, data_inicio: null, data_fim: null }],
       horarios: [{ id: 50, dia_semana: 1, hora_inicio: hora('10:00'), hora_fim: hora('11:00') }]
     },
     ...alteracoes
   };
 }
 
+test('agenda mostra a equipe vigente no dia sem duplicar eventos nem incluir períodos vazios', async (t) => {
+  const m = matricula();
+  m.turma.profissionais = [
+    { data_inicio: null, data_fim: data('2026-11-01'), profissional: { id: 1, pessoa: { nome: 'Anterior' } } },
+    { data_inicio: data('2026-11-02'), data_fim: null, profissional: { id: 2, pessoa: { nome: 'Professor' } } },
+    { data_inicio: data('2026-11-02'), data_fim: null, profissional: { id: 3, pessoa: { nome: 'Auxiliar' } } },
+    { data_inicio: data('2026-11-02'), data_fim: data('2026-11-01'), profissional: { id: 4, pessoa: { nome: 'Retirado' } } },
+  ];
+  simularBanco(t, { matriculas: [m] });
+  const atual = await obterAgendaAlunoService(1, '2026-11-02');
+  assert.equal(atual.eventos.length, 1);
+  assert.equal(atual.eventos[0].profissional, 'Auxiliar, Professor');
+  const anterior = await obterAgendaAlunoService(1, '2026-10-26');
+  assert.equal(anterior.eventos.length, 1);
+  assert.equal(anterior.eventos[0].profissional, 'Anterior');
+});
+
 // Aplica aos dados de teste os filtros recebidos pelas consultas Prisma.
 function corresponde(registro, filtro) {
   return Object.entries(filtro).every(([campo, esperado]) => {
     if (campo === 'AND') return esperado.every((item) => corresponde(registro, item));
     if (campo === 'OR') return esperado.some((item) => corresponde(registro, item));
-    const atual = registro[campo];
+    const atual = campo === 'deleted_at' ? registro[campo] ?? null : registro[campo];
     if (esperado === null || typeof esperado !== 'object') return atual === esperado;
     if ('not' in esperado) return atual != null && atual !== esperado.not;
     if ('lt' in esperado) return atual !== null && atual < esperado.lt;
@@ -48,13 +94,15 @@ function corresponde(registro, filtro) {
   });
 }
 
-function simularBanco(t, { aluno = { id: 1 }, sessoes = [], matriculas = [] } = {}) {
+function simularBanco(t, { aluno = { id: 1, dias_frequencia: [1,2,3,4,5] }, sessoes = [], matriculas = [], calendarios = [{ id: 2026, ano: 2026, data_inicio: data('2026-02-03'), data_fim: data('2026-12-19') }] } = {}) {
   function substituir(objeto, metodo, implementacao) {
     const original = objeto[metodo];
     t.after(() => { objeto[metodo] = original; });
     objeto[metodo] = t.mock.fn(implementacao);
     return objeto[metodo];
   }
+  substituir(prisma.ano_letivo, 'findMany', async () => calendarios);
+  matriculas = matriculas.map((m) => ({ ...m, turma: { ano_letivo: calendarios[0], ...m.turma } }));
   return {
     aluno: substituir(prisma.aluno, 'findUnique', async () => aluno),
     matriculas: substituir(prisma.matricula_turma, 'findMany', async ({ where }) =>

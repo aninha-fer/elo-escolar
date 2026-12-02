@@ -121,7 +121,7 @@ test('rejeita uma recorrência semanal sem sessões no período', () => {
 const data = (valor) => new Date(`${valor}T00:00:00.000Z`);
 const hora = (valor) => new Date(`1970-01-01T${valor}:00.000Z`);
 const dadosBase = {
-  aluno_id: 1, profissional_id: 2, modalidade: 'Fisioterapia',
+  aluno_id: 1, profissional_id: 2, modalidade_id: 1,
   tipo_recorrencia: 'EVENTUAL', data_inicio: '2026-10-26',
   hora_inicio: '09:00', duracao_minutos: 60
 };
@@ -130,7 +130,7 @@ function sessaoExistente(alteracoes = {}) {
   return {
     id: 10, atendimento_clinico_id: 20, data_sessao: data('2026-10-26'),
     hora_inicio: hora('09:30'), duracao_minutos: 60,
-    atendimento_clinico: { modalidade: 'Psicologia' },
+    atendimento_clinico: { modalidade_cadastrada: { nome: 'Psicologia' } },
     ...alteracoes
   };
 }
@@ -153,12 +153,16 @@ function simularBanco(t, {
   t.mock.timers.enable({ apis: ['Date'], now: new Date(agora) });
   const eventos = [];
   const tx = {
+    modalidade: { findUnique: async () => ({ id: 1, nome: 'Fisioterapia' }) },
+    ano_letivo: { findMany: async () => [{ id: 2026, ano: 2026, data_inicio: data('2026-02-03'), data_fim: data('2027-12-19') }] },
     $queryRaw: t.mock.fn(async (sql, id) => {
+      if (sql.join('?').includes('pg_advisory')) return [];
       eventos.push('bloqueio');
-      assert.match(sql.join('?'), /SELECT "id" FROM "aluno" WHERE "id" = \? FOR UPDATE/);
-      assert.equal(id, dadosBase.aluno_id);
+      assert.match(sql.join('?'), /SELECT "id" FROM "(aluno|funcionario)" WHERE "id" = \? FOR UPDATE/);
+      assert.equal(id, sql.join('?').includes('FROM "funcionario"') ? dadosBase.profissional_id : dadosBase.aluno_id);
       return [];
     }),
+    funcionario: { findUnique: async () => ({ pessoa: { status_geral: 'ATIVO' } }) },
     aluno: { findUnique: t.mock.fn(async () => {
       eventos.push('aluno');
       return aluno ? { status: 'ATIVO', ...aluno } : aluno;
@@ -170,7 +174,7 @@ function simularBanco(t, {
     matricula_turma: { findMany: t.mock.fn(async () => matriculas) },
     atendimento_clinico: {
       create: t.mock.fn(async ({ data: registro }) => ({ id: 99, ...registro })),
-      findUnique: t.mock.fn(async () => ({ id: 99, sessoes: [] }))
+      findUnique: t.mock.fn(async () => ({ id: 99, modalidade_id: 1, modalidade_cadastrada: { nome: 'Fisioterapia' }, sessoes: [] }))
     }
   };
   const transacaoOriginal = prisma.$transaction;
@@ -201,10 +205,10 @@ function verificarSemGravacao(tx) {
 test('cria atendimento e sessões após bloquear o aluno e consultar disponibilidade', async (t) => {
   const { tx, eventos } = simularBanco(t);
   assert.equal((await agendarAtendimentoService(dadosBase)).id, 99);
-  assert.deepEqual(eventos, ['bloqueio', 'aluno']);
+  assert.deepEqual(eventos, ['bloqueio', 'aluno', 'bloqueio']);
   assert.equal(tx.atendimento_clinico.create.mock.callCount(), 1);
   assert.deepEqual(tx.atendimento_sessao.createMany.mock.calls[0].arguments[0].data, [{
-    atendimento_clinico_id: 99, data_sessao: data('2026-10-26'),
+    atendimento_clinico_id: 99, profissional_id: 2, data_sessao: data('2026-10-26'),
     hora_inicio: hora('09:00'), duracao_minutos: 60, status: 'ATIVO'
   }]);
 });
@@ -341,7 +345,7 @@ test('consulta somente sessões e atendimentos ativos do aluno e oficinas ativas
   await agendarAtendimentoService(dadosBase);
   const filtroSessoes = tx.atendimento_sessao.findMany.mock.calls[0].arguments[0].where;
   assert.equal(filtroSessoes.status, 'ATIVO');
-  assert.deepEqual(filtroSessoes.atendimento_clinico, { aluno_id: 1, status: 'ATIVO' });
+  assert.deepEqual(filtroSessoes.atendimento_clinico, { aluno_id: 1, status: 'ATIVO', data_cancelamento: null });
   assert.deepEqual(filtroSessoes.data_sessao, { lte: data('2026-10-26') });
   const filtroOficinas = tx.matricula_turma.findMany.mock.calls[0].arguments[0].where;
   assert.equal(filtroOficinas.aluno_id, 1);
@@ -426,6 +430,8 @@ test('duas criações simultâneas consultam a agenda após adquirir o bloqueio'
     const txConcorrente = {
       ...tx,
       async $queryRaw(...args) {
+        if (args[0].join('?').includes('pg_advisory')) return [];
+        if (args[0].join('?').includes('FROM "funcionario"')) return tx.$queryRaw(...args);
         const anterior = fila;
         fila = new Promise((resolve) => { liberar = resolve; });
         await anterior;

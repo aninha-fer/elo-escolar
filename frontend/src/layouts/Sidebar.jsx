@@ -1,12 +1,16 @@
+import { Spinner } from '../components/Spinner';
+import { useToast } from '../contexts/ToastContext';
 import apaeLogo from '../assets/apae.png'
-import { NavLink } from 'react-router-dom';
-import { useState } from 'react';
+import { Link, NavLink } from 'react-router-dom';
+import { useRef, useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 
 function Sidebar() {
+    const { notificar } = useToast();
     const { usuario, sair } = useAuth();
     const [saindo, setSaindo] = useState(false);
-    const [erroSaida, setErroSaida] = useState('');
+    const [menuAberto, setMenuAberto] = useState(false);
+    const botaoMenuRef = useRef(null);
     const perfil = { admin: 'Administrador', professor: 'Professor' }[usuario?.role] ?? usuario?.role ?? '';
     const inicial = usuario?.nome?.trim().charAt(0).toLocaleUpperCase('pt-BR') || '?';
     const botaoBase = 'rounded-sm flex items-center gap-sm p-sm font-inter text-[14px] [&_path]:stroke-current [&_path]:[stroke-opacity:1] ';
@@ -15,33 +19,62 @@ function Sidebar() {
         clicado: 'text-secondary [&_svg]:text-secondary bg-secondary/20 font-bold border-l-secondary border-l-[2px]',
     };
 
+    function fecharMenu() {
+        setMenuAberto(false);
+    }
+
+    function tratarTeclaMenu(event) {
+        if (event.key === 'Escape' && menuAberto) {
+            fecharMenu();
+            botaoMenuRef.current?.focus();
+        }
+    }
+
     async function encerrarSessao() {
         if (saindo) return;
 
         setSaindo(true);
-        setErroSaida('');
 
         try {
             await sair();
         } catch {
-            setErroSaida('Não foi possível sair do sistema. Tente novamente.');
+            notificar('Não foi possível sair do sistema. Tente novamente.');
         } finally {
             setSaindo(false);
         }
     }
 
     return (
-        <div className="bg-primary w-[250px] min-h-screen flex flex-col pt-md font-inter">
-            <div className="flex items-center gap-md border-b-bg-main/35 border-b-[2px] pb-md w-full px-md">
-                <img src={apaeLogo} alt="Logo APAE" className="w-[40px] h-[40px]" />
-                <div>
-                    <h2 className="text-secondary font-bold text-base"> Elo Escolar</h2>
-                    <p className="text-sm text-bg-main/35 tracking-widest">APAE - Gestão</p>
-                </div>
-            </div>
-            <div className="flex flex-col gap-xs px-md py-md">
-                <NavLink
+        <div className="bg-primary w-full max-h-dvh shrink-0 flex flex-col pt-md font-inter lg:w-[250px] lg:min-h-screen lg:max-h-none" onKeyDown={tratarTeclaMenu}>
+            <header className="flex shrink-0 items-center gap-md border-b-bg-main/35 border-b-[2px] pb-md w-full px-md">
+                <Link data-testid="menu-logo-inicio" to="/" onClick={fecharMenu} aria-label="Elo Escolar — Ir para o início"
+                    className="flex items-center gap-md rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-secondary">
+                    <img src={apaeLogo} alt="Logo APAE" className="w-[40px] h-[40px]" />
+                    <div>
+                        <h2 className="text-secondary font-bold text-base"> Elo Escolar</h2>
+                        <p className="text-sm text-bg-main/35 tracking-widest">APAE - Gestão</p>
+                    </div>
+                </Link>
+                <button
+                    ref={botaoMenuRef}
+                    type="button"
+                    aria-label={menuAberto ? 'Fechar menu de navegação' : 'Abrir menu de navegação'}
+                    aria-expanded={menuAberto}
+                    aria-controls="menu-navegacao"
+                    onClick={() => setMenuAberto(aberto => !aberto)}
+                    className="ml-auto flex h-11 w-11 items-center justify-center rounded-sm text-white hover:bg-bg-surface/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-secondary lg:hidden"
+                >
+                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true" focusable="false">
+                        <path d="M3 6h18M3 12h18M3 18h18" />
+                    </svg>
+                </button>
+            </header>
+            <div id="menu-navegacao" className={`${menuAberto ? 'flex' : 'hidden'} min-h-0 flex-col overflow-y-auto lg:flex lg:flex-1 lg:overflow-visible`}>
+            <nav aria-label="Navegação principal" className="flex flex-col gap-xs px-md py-md">
+
+                <NavLink data-testid="menu-inicio"
                     to="/"
+                    onClick={fecharMenu}
                     end
                     className={({ isActive }) => `${botaoBase} ${isActive ? botaoVariantes.clicado : botaoVariantes.normal}`}
                 >
@@ -51,8 +84,9 @@ function Sidebar() {
                     </svg>
                     <span>Início</span>
                 </NavLink>
-                <NavLink
+                <NavLink data-testid="menu-alunos"
                     to="/alunos"
+                    onClick={fecharMenu}
                     className={({ isActive }) => `${botaoBase} ${isActive ? botaoVariantes.clicado : botaoVariantes.normal}`}
                 >
                     <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 15 15" fill="none">
@@ -68,8 +102,9 @@ function Sidebar() {
                     </svg>
                     <span>Alunos</span>
                 </NavLink>
-                <NavLink
+                <NavLink data-testid="menu-turmas"
                     to="/turmas"
+                    onClick={fecharMenu}
                     className={({ isActive }) => `${botaoBase} ${isActive ? botaoVariantes.clicado : botaoVariantes.normal}`}
                 >
 
@@ -85,10 +120,11 @@ function Sidebar() {
                             </clipPath>
                         </defs>
                     </svg>
-                    <a href="/">Turmas</a>
+                    <span>Turmas</span>
                 </NavLink>
-                {usuario?.role === 'admin' && <NavLink
+                {usuario?.role === 'admin' && <NavLink data-testid="menu-profissionais"
                     to="/profissionais"
+                    onClick={fecharMenu}
                     className={({ isActive }) => `${botaoBase} ${isActive ? botaoVariantes.clicado : botaoVariantes.normal}`}
                 >
                     <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 15 15" fill="none">
@@ -106,8 +142,9 @@ function Sidebar() {
                     </svg>
                     <span>Profissionais</span>
                 </NavLink>}
-                {usuario?.role === 'admin' && <NavLink
+                {usuario?.role === 'admin' && <NavLink data-testid="menu-usuarios"
                     to="/usuarios"
+                    onClick={fecharMenu}
                     className={({ isActive }) => `${botaoBase} ${isActive ? botaoVariantes.clicado : botaoVariantes.normal}`}
                 >
                     <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 15 15" fill="none">
@@ -123,14 +160,25 @@ function Sidebar() {
                     </svg>
                     <span>Usuários</span>
                 </NavLink>}
-            </div>
+                {usuario?.role === 'admin' && <NavLink data-testid="menu-configuracoes" to="/configuracoes"
+                    onClick={fecharMenu}
+                    className={({ isActive }) => `${botaoBase} ${isActive ? botaoVariantes.clicado : botaoVariantes.normal}`}>
+                    <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none">
+                        <path d="M3 5H7M21 5H11M3 12H15M21 12H19M3 19H5M21 19H9" stroke-width="2" stroke-linecap="round" stroke="currentColor" />
+                        <path d="M11 5C11 6.10457 10.1046 7 9 7C7.89543 7 7 6.10457 7 5C7 3.89543 7.89543 3 9 3C10.1046 3 11 3.89543 11 5Z" stroke-width="2" stroke-linecap="round" stroke="currentColor" />
+                        <path d="M19 12C19 13.1046 18.1046 14 17 14C15.8954 14 15 13.1046 15 12C15 10.8954 15.8954 10 17 10C18.1046 10 19 10.8954 19 12Z" stroke-width="2" stroke-linecap="round" stroke="currentColor" />
+                        <path d="M9 19C9 20.1046 8.10457 21 7 21C5.89543 21 5 20.1046 5 19C5 17.8954 5.89543 17 7 17C8.10457 17 9 17.8954 9 19Z" stroke-width="2" stroke-linecap="round" stroke="currentColor" />
+                    </svg>
+                    <span>Configurações</span>
+                </NavLink>}
+            </nav>
             <div className='flex items-center gap-md p-md mt-auto'>
                 <div className='w-10 h-10 shrink-0 bg-tertiary rounded-full flex items-center justify-center font-bold text-white' aria-hidden="true">{inicial}</div>
                 <div className="min-w-0">
                     <p className='truncate font-bold text-bg-main/80 text-sm' title={usuario?.nome}>{usuario?.nome}</p>
                     <p className='truncate font-bold text-bg-main/35 text-xs tracking-widest' title={perfil}>{perfil}</p>
                 </div>
-                <button
+                <button data-testid="menu-sair"
                     type="button"
                     aria-label={saindo ? 'Saindo do sistema…' : 'Sair do sistema'}
                     title={saindo ? 'Saindo do sistema…' : 'Sair do sistema'}
@@ -139,14 +187,14 @@ function Sidebar() {
                     className="ml-auto flex shrink-0 items-center justify-center rounded-sm p-sm text-white/35 transition-colors hover:bg-bg-surface/10 hover:text-white/60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-secondary disabled:cursor-wait disabled:opacity-50"
                     onClick={encerrarSessao}
                 >
-                    <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.16667" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+                    {saindo ? <Spinner size={14} label="Saindo do sistema..." /> : <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.16667" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
                         <path d="M5.25 12.25H2.91667C2.60725 12.25 2.3105 12.1271 2.09171 11.9083C1.87292 11.6895 1.75 11.3928 1.75 11.0833V2.91667C1.75 2.60725 1.87292 2.3105 2.09171 2.09171C2.3105 1.87292 2.60725 1.75 2.91667 1.75H5.25" />
                         <path d="M9.33337 9.91671L12.25 7.00004L9.33337 4.08337" />
                         <path d="M12.25 7H5.25" />
-                    </svg>
+                    </svg>}
                 </button>
             </div>
-            {erroSaida && <p role="alert" className="px-md pb-md text-sm text-red-300">{erroSaida}</p>}
+            </div>
         </div>
     )
 }

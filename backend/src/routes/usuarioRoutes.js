@@ -2,8 +2,9 @@ const { Router } = require('express');
 const { exigirPermissao } = require('../middlewares/exigirPermissao');
 const {
   listarUsuarios,
-  buscarPessoasElegiveis,
   criarUsuario,
+  editarUsuario,
+  excluirUsuario,
 } = require('../controllers/usuarioController');
 
 const router = Router();
@@ -11,6 +12,7 @@ const router = Router();
 router.use(exigirPermissao('administracao:acessar'));
 router.get('/usuarios', listarUsuarios);
 router.post('/usuarios', criarUsuario);
-router.get('/pessoas-elegiveis', buscarPessoasElegiveis);
+router.patch('/usuarios/:id', editarUsuario);
+router.delete('/usuarios/:id', excluirUsuario);
 
 module.exports = router;

@@ -1,9 +1,14 @@
+const { sincronizarTurmasExpiradas } = require('./encerramentoTurmaService');
+const { bloquearCalendarios, inicioMatriculaRegular, diaLetivo, fimLetivo } = require('./calendarioLetivo');
 const prisma = require('../prismaClient');
+const { horariosNaData } = require('./horarioVigencia');
+
+const { fimMatricula, agoraInstituicao, filtroMatriculasAtivas } = require('./encerramentoAtividade');
 
 const DIA_MS = 86400000;
 
 function obterStatusVinculo(aluno) {
-    if (!aluno || !['ATIVO', 'RASCUNHO'].includes(aluno.status)) {
+    if (!aluno || aluno.deleted_at || !['ATIVO', 'RASCUNHO'].includes(aluno.status)) {
         const erro = new Error('Aluno não encontrado ou inativo.');
         erro.statusCode = 404;
         throw erro;
@@ -17,28 +22,33 @@ async function bloquearTurmas(tx, ids) {
     }
 }
 
-async function matricularTurmaRegularNaTransacao(tx, { aluno_id, turma_id }) {
+async function matricularTurmaRegularNaTransacao(tx, { aluno_id, turma_id }, { dataInicio, exigirAlunoAtivo = false } = {}) {
     await tx.$queryRaw`SELECT "id" FROM "aluno" WHERE "id" = ${aluno_id} FOR UPDATE`;
     const aluno = await tx.aluno.findUnique({ where: { id: aluno_id } });
     const status = obterStatusVinculo(aluno);
-    if (status === 'ATIVO') await bloquearTurmas(tx, [turma_id]);
-    const turma = await tx.turma.findUnique({ where: { id: turma_id }, include: { horarios: true } });
-    if (!turma || turma.tipo !== 'REGULAR' || turma.status !== 'ATIVO') {
+    if (exigirAlunoAtivo && aluno.status !== 'ATIVO') {
+        throw Object.assign(new Error('Somente alunos ativos podem ser vinculados pela turma. Organize a turma do aluno em rascunho pelo cadastro ou pela edição do aluno.'), { statusCode: 409 });
+    }
+    await bloquearTurmas(tx, [turma_id]);
+    const turma = await tx.turma.findUnique({ where: { id: turma_id }, include: { ano_letivo: true, horarios: true } });
+    if (!turma || turma.deleted_at || turma.tipo !== 'REGULAR' || turma.status !== 'ATIVO') {
         const erro = new Error('A turma regular informada não existe ou está inativa.');
         erro.statusCode = 400;
         throw erro;
     }
+    const inicioRegular = inicioMatriculaRegular(turma, dataInicio);
+    const ativas = filtroMatriculasAtivas();
     const detalhes = [];
     if (turma.turno !== aluno.turno) detalhes.push({ codigo: 'TURNO_INCOMPATIVEL', mensagem: 'O turno da turma regular deve coincidir com o turno do aluno.' });
-    if (aluno.dias_frequencia.some((dia) => !turma.horarios.some((horario) => horario.dia_semana === dia))) {
+    if (aluno.dias_frequencia.some((dia) => !horariosNaData(turma.horarios, inicioRegular).some((horario) => horario.dia_semana === dia))) {
         detalhes.push({ codigo: 'FREQUENCIA_INSUFICIENTE', mensagem: 'A turma regular não oferece todos os dias de frequência do aluno.' });
     }
     const existente = await tx.matricula_turma.findFirst({
-        where: { aluno_id, status: { in: ['ATIVO', 'PROVISORIO'] }, turma: { tipo: 'REGULAR' } }
+        where: { aluno_id, OR: [ativas, { status: 'PROVISORIO', data_fim: null }], turma: { tipo: 'REGULAR' } }
     });
     if (existente) detalhes.push({ codigo: 'MATRICULA_DUPLICADA', mensagem: 'O aluno já possui uma turma regular.' });
     if (status === 'ATIVO' && turma.capacidade_maxima != null) {
-        const ocupacao = await tx.matricula_turma.count({ where: { turma_id, status: 'ATIVO' } });
+        const ocupacao = await tx.matricula_turma.count({ where: { turma_id, ...ativas } });
         if (ocupacao >= turma.capacidade_maxima) detalhes.push({ codigo: 'CAPACIDADE_MAXIMA', mensagem: 'Turma regular sem vagas disponíveis.' });
     }
     if (detalhes.length) {
@@ -47,11 +57,12 @@ async function matricularTurmaRegularNaTransacao(tx, { aluno_id, turma_id }) {
         erro.detalhes = detalhes;
         throw erro;
     }
-    return tx.matricula_turma.create({ data: { aluno_id, turma_id, status, data_inicio: obterDataInicioMatricula() } });
+    return tx.matricula_turma.create({ data: { aluno_id, turma_id, status, data_inicio: status === 'ATIVO' ? inicioRegular : null } });
 }
 
-async function matricularTurmaRegularService(dados) {
-    return prisma.$transaction((tx) => matricularTurmaRegularNaTransacao(tx, dados), { isolationLevel: 'ReadCommitted' });
+async function matricularTurmaRegularService(dados, { exigirAlunoAtivo = false } = {}) {
+    await sincronizarTurmasExpiradas({ alunoIds: [dados.aluno_id] });
+    return prisma.$transaction(async (tx) => { await bloquearCalendarios(tx); return matricularTurmaRegularNaTransacao(tx, dados, { exigirAlunoAtivo }); }, { isolationLevel: 'ReadCommitted' });
 }
 
 function obterDataInicioMatricula() {
@@ -70,13 +81,14 @@ function obterInicio(data, hora) {
 async function obterConflitosAtendimentos(tx, aluno_id, oficinas, dataInicio, statusVinculo) {
     const status = statusVinculo === 'PROVISORIO' ? { in: ['ATIVO', 'PROVISORIO'] } : 'ATIVO';
     const sessoes = await tx.atendimento_sessao.findMany({
-        where: { status, atendimento_clinico: { aluno_id, status } },
+        where: { status, data_cancelamento: null, atendimento_clinico: { aluno_id, status, data_cancelamento: null } },
         select: {
             id: true, atendimento_clinico_id: true, data_sessao: true,
             hora_inicio: true, duracao_minutos: true,
-            atendimento_clinico: { select: { modalidade: true } }
+            atendimento_clinico: { select: { modalidade_cadastrada: { select: { nome: true } } } }
         }
     });
+    const calendarios = await tx.ano_letivo.findMany();
     const conflitos = [];
     for (const sessao of sessoes) {
         const inicioSessao = obterInicio(sessao.data_sessao, sessao.hora_inicio);
@@ -91,9 +103,11 @@ async function obterConflitosAtendimentos(tx, aluno_id, oficinas, dataInicio, st
                 dia.setUTCDate(dia.getUTCDate() + (horario.dia_semana - (dia.getUTCDay() || 7) + 7) % 7);
 
                 for (; dia.getTime() < fimSessao; dia.setUTCDate(dia.getUTCDate() + 7)) {
+                    if (!diaLetivo(calendarios, dia)) continue;
                     const inicioOficina = obterInicio(dia, horario.hora_inicio);
                     let fimOficina = obterInicio(dia, horario.hora_fim);
                     if (fimOficina < inicioOficina) fimOficina += DIA_MS;
+                    fimOficina = fimLetivo(calendarios, dia, fimOficina);
                     if (inicioOficina < fimSessao && fimOficina > inicioSessao) {
                         conflitos.push({
                             codigo: 'CHOQUE_HORARIO_ATENDIMENTO',
@@ -105,7 +119,7 @@ async function obterConflitosAtendimentos(tx, aluno_id, oficinas, dataInicio, st
                                 hora_fim_oficina: new Date(fimOficina).toISOString().slice(11, 16),
                                 sessao_id: sessao.id,
                                 atendimento_id: sessao.atendimento_clinico_id,
-                                modalidade: sessao.atendimento_clinico.modalidade,
+                                modalidade: sessao.atendimento_clinico.modalidade_cadastrada.nome,
                                 data_sessao: sessao.data_sessao.toISOString().slice(0, 10),
                                 hora_inicio: sessao.hora_inicio.toISOString().slice(11, 16),
                                 data_fim: new Date(fimSessao).toISOString().slice(0, 10),
@@ -122,6 +136,7 @@ async function obterConflitosAtendimentos(tx, aluno_id, oficinas, dataInicio, st
 
 async function matricularOficinasService({ aluno_id, oficinas_ids }) {
     return prisma.$transaction(async (tx) => {
+        await bloquearCalendarios(tx);
         // Compartilha o bloqueio usado na criação de atendimentos para o mesmo aluno.
         await tx.$queryRaw`SELECT "id" FROM "aluno" WHERE "id" = ${aluno_id} FOR UPDATE`;
         return matricularOficinasNaTransacao(tx, { aluno_id, oficinas_ids });
@@ -136,13 +151,15 @@ async function matricularOficinasNaTransacao(tx, { aluno_id, oficinas_ids }) {
     });
 
     const statusVinculo = obterStatusVinculo(aluno);
-    if (statusVinculo === 'ATIVO') await bloquearTurmas(tx, oficinas_ids);
+    await bloquearTurmas(tx, oficinas_ids);
 
     const dataInicio = obterDataInicioMatricula();
+    const ativas = filtroMatriculasAtivas(dataInicio);
     const oficinas = await tx.turma.findMany({
         where: {
             id: { in: oficinas_ids },
             tipo: 'OFICINA',
+            deleted_at: null,
             status: 'ATIVO'
         },
         include: { horarios: true }
@@ -157,7 +174,7 @@ async function matricularOficinasNaTransacao(tx, { aluno_id, oficinas_ids }) {
         by: ['turma_id'],
         where: {
             turma_id: { in: oficinas_ids },
-            status: 'ATIVO'
+            ...ativas
         },
         _count: { turma_id: true }
     });
@@ -207,7 +224,7 @@ async function matricularOficinasNaTransacao(tx, { aluno_id, oficinas_ids }) {
     const matriculasAtuais = await tx.matricula_turma.findMany({
         where: {
             aluno_id: aluno.id,
-            status: statusVinculo === 'PROVISORIO' ? { in: ['ATIVO', 'PROVISORIO'] } : 'ATIVO'
+            OR: [ativas, ...(statusVinculo === 'PROVISORIO' ? [{ status: 'PROVISORIO', data_fim: null }] : [])]
         },
         include: {
             turma: {
@@ -315,7 +332,7 @@ async function matricularOficinasNaTransacao(tx, { aluno_id, oficinas_ids }) {
             data: {
                 aluno_id: aluno.id,
                 turma_id: oficina.id,
-                data_inicio: dataInicio,
+                data_inicio: statusVinculo === 'ATIVO' ? dataInicio : null,
                 status: statusVinculo
             }
         }));
@@ -331,10 +348,10 @@ async function cancelarOficinaService({ aluno_id, matricula_id }) {
     return prisma.$transaction(async (tx) => {
         await tx.$queryRaw`SELECT "id" FROM "aluno" WHERE "id" = ${aluno_id} FOR UPDATE`;
         const select = {
-            id: true, aluno_id: true, turma_id: true, status: true, data_inicio: true, data_fim: true
+            id: true, aluno_id: true, turma_id: true, status: true, data_inicio: true, data_fim: true, turma: { select: { horarios: true } }
         };
         const matricula = await tx.matricula_turma.findFirst({
-            where: { id: matricula_id, aluno_id, turma: { tipo: 'OFICINA' } },
+            where: { id: matricula_id, aluno_id, aluno: { deleted_at: null }, turma: { tipo: 'OFICINA' } },
             select
         });
         if (!matricula) {
@@ -342,24 +359,22 @@ async function cancelarOficinaService({ aluno_id, matricula_id }) {
             erro.statusCode = 404;
             throw erro;
         }
-        if (matricula.status === 'INATIVO') {
+        if (matricula.status === 'INATIVO' && matricula.data_fim) {
             return { mensagem: 'A inscrição já está cancelada.', matricula };
         }
-        if (matricula.status !== 'ATIVO') {
+        if (!['ATIVO', 'INATIVO'].includes(matricula.status)) {
             const erro = new Error('Use a remoção de vínculo provisório para retirar esta inscrição do planejamento.');
             erro.statusCode = 409;
             throw erro;
         }
 
-        const ontem = new Date(obterDataInicioMatricula().getTime() - DIA_MS);
-        // Um cancelamento não pode estender um período que já tinha término anterior.
-        const dataFim = matricula.data_fim && matricula.data_fim < ontem ? matricula.data_fim : ontem;
+        const dataFim = fimMatricula(matricula);
         const encerrada = await tx.matricula_turma.update({
             where: { id: matricula.id },
             data: { status: 'INATIVO', data_fim: dataFim },
             select
         });
-        return { mensagem: 'Inscrição cancelada a partir de hoje. O histórico anterior foi preservado.', matricula: encerrada };
+        return { mensagem: 'Inscrição cancelada. As ocorrências já iniciadas foram preservadas.', matricula: encerrada };
     }, { isolationLevel: 'ReadCommitted' });
 }
 
@@ -367,7 +382,7 @@ async function removerMatriculaProvisoriaService({ aluno_id, matricula_id }) {
     return prisma.$transaction(async (tx) => {
         await tx.$queryRaw`SELECT "id" FROM "aluno" WHERE "id" = ${aluno_id} FOR UPDATE`;
         const matricula = await tx.matricula_turma.findFirst({
-            where: { id: matricula_id, aluno_id }, include: { aluno: { select: { status: true } } }
+            where: { id: matricula_id, aluno_id, aluno: { deleted_at: null } }, include: { aluno: { select: { status: true } } }
         });
         if (!matricula) {
             const erro = new Error('Matrícula não encontrada para este aluno.');
@@ -379,8 +394,9 @@ async function removerMatriculaProvisoriaService({ aluno_id, matricula_id }) {
             erro.statusCode = 409;
             throw erro;
         }
-        await tx.matricula_turma.delete({ where: { id: matricula_id } });
-        return { mensagem: 'Vínculo provisório removido do planejamento.' };
+        if (matricula.data_fim) return { mensagem: 'Vínculo provisório já encerrado.' };
+        await tx.matricula_turma.update({ where: { id: matricula_id }, data: { data_fim: new Date(agoraInstituicao().toISOString().slice(0, 10) + 'T00:00:00.000Z') } });
+        return { mensagem: 'Vínculo provisório encerrado. O registro foi preservado.' };
     }, { isolationLevel: 'ReadCommitted' });
 }
 

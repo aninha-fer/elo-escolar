@@ -5,6 +5,7 @@ const cors = require('cors');
 
 const sessionMiddleware = require('./config/session');
 const { requireAuth } = require('./middlewares/requireAuth');
+const { exigirSenhaDefinitiva } = require('./middlewares/exigirSenhaDefinitiva');
 const { exigirPermissao } = require('./middlewares/exigirPermissao');
 const { exigirOrigemPermitida } = require('./middlewares/exigirOrigemPermitida');
 
@@ -16,6 +17,7 @@ const atendimentosRoutes = require('./routes/atendimentosRoutes');
 const usuarioRoutes = require('./routes/usuarioRoutes');
 const profissionalRoutes = require('./routes/profissionalRoutes');
 const ambienteRoutes = require('./routes/ambienteRoutes');
+const ocorrenciaRoutes = require('./routes/ocorrenciaRoutes');
 
 const app = express();
 
@@ -63,8 +65,10 @@ api.use((req, res, next) => {
 
 // Rotas com permissão de leitura
 api.use('/auth', authProtegidas);
+api.use(exigirSenhaDefinitiva);
 api.use(alunoLeituraRoutes);
 api.use(turmaLeituraRoutes);
+api.use(ocorrenciaRoutes);
 
 // Rotas com permissão de administração
 api.use(exigirPermissao('administracao:acessar'));
@@ -75,6 +79,9 @@ api.use(turmaAdminRoutes);
 api.use(usuarioRoutes);
 api.use(profissionalRoutes);
 api.use(ambienteRoutes);
+api.use(require('./routes/anoLetivoRoutes'));
+api.use(require('./routes/modalidadeRoutes'));
+api.use(require('./routes/horarioRoutes'));
 
 api.get('/health', (req, res) => {
   res.json({ status: 'ok', message: 'API Elo Escolar operando.' });
