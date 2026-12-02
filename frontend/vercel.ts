@@ -1,12 +1,15 @@
 export const config = {
-  rewrites: [
+  routes: [
     {
-      source: '/api/:path*',
-      destination: 'https://elo-escolar-homolog.onrender.com/api/:path*',
+      src: '^/api(?:/(.*))?$',
+      // A Vercel resolve esta referência usando as variáveis do deploy.
+      dest: '$RENDER_API_ORIGIN/api/$1',
+      env: ['RENDER_API_ORIGIN'],
     },
+    { handle: 'filesystem' },
     {
-      source: '/(.*)',
-      destination: '/index.html',
+      src: '^/.*$',
+      dest: '/index.html',
     },
   ],
 };
